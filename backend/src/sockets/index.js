@@ -88,17 +88,39 @@ export const canModerate = (r) => isHostRole(r) || isCoHostRole(r);
 /**
  * Helper to determine user role authoritatively
  */
-const getUserRole = (userId, meeting, roomState) => {
-  if (!userId || !meeting) return ROLES.PARTICIPANT;
-  if (userId === meeting.hostId || userId === meeting.host?.userId) {
-    return ROLES.HOST;
+const getUserRole = (userId, meeting, roomState, isHostClaim = false) => {
+  const hasAuthoritativeHost = Boolean(meeting?.hostId && meeting.hostId !== 'host' && meeting.hostId !== '');
+  if (hasAuthoritativeHost) {
+    if (userId === meeting.hostId || userId === meeting.host?.userId) {
+      return ROLES.HOST;
+    }
+    if (
+      meeting.coHosts?.includes(userId) ||
+      (roomState && roomState.coHosts?.has(userId))
+    ) {
+      return ROLES.CO_HOST;
+    }
+    return ROLES.PARTICIPANT;
   }
-  if (
-    meeting.coHosts?.includes(userId) ||
-    (roomState && roomState.coHosts.has(userId))
-  ) {
-    return ROLES.CO_HOST;
+
+  // Dynamic / in-memory or ad-hoc meeting rooms
+  if (roomState) {
+    if (roomState.hostUserId && roomState.hostUserId === userId) {
+      return ROLES.HOST;
+    }
+    if (!roomState.hostUserId && (isHostClaim || roomState.participants.size === 0)) {
+      roomState.hostUserId = userId;
+      if (meeting) {
+        meeting.hostId = userId;
+        if (meeting.host) meeting.host.userId = userId;
+      }
+      return ROLES.HOST;
+    }
+    if (roomState.coHosts?.has(userId)) {
+      return ROLES.CO_HOST;
+    }
   }
+
   return ROLES.PARTICIPANT;
 };
 
@@ -189,12 +211,21 @@ export const initializeSockets = (io) => {
 
         roomState.participants.delete(socketId);
 
-        // Notify other room participants
-        io.in(`meeting_${canonicalId}`).emit('user-left', {
+        const timeoutEventId = `leave_${socketId}_${now}_${Math.random().toString(36).substring(2, 6)}`;
+        const timeoutPayload = {
+          eventId: timeoutEventId,
+          meetingId: canonicalId,
           socketId,
           reason: 'heartbeat_timeout',
           userId: participant.userId,
-        });
+          participantName: participant.name || 'Participant',
+          user: participant,
+          timestamp: now,
+        };
+
+        // Notify other room participants
+        io.in(`meeting_${canonicalId}`).emit('user-left', timeoutPayload);
+        io.in(`meeting_${canonicalId}`).emit('participant:left', timeoutPayload);
 
         // Notify and disconnect the timed out socket if still connected
         const clientSocket = io.sockets.sockets.get(socketId);
@@ -234,6 +265,23 @@ export const initializeSockets = (io) => {
 
     let currentMeetingId = null;
     let currentUserData = null;
+
+    const emitToRoom = (targetRoomId, event, data, exceptSender = false) => {
+      const room1 = `meeting_${targetRoomId}`;
+      if (exceptSender) {
+        socket.to(room1).emit(event, data);
+      } else {
+        io.in(room1).emit(event, data);
+      }
+      if (currentMeetingId && currentMeetingId !== targetRoomId) {
+        const room2 = `meeting_${currentMeetingId}`;
+        if (exceptSender) {
+          socket.to(room2).emit(event, data);
+        } else {
+          io.in(room2).emit(event, data);
+        }
+      }
+    };
 
     // Register user for real-time notification push
     socket.on('register-user', ({ userId, email }) => {
@@ -309,6 +357,13 @@ export const initializeSockets = (io) => {
           isLocked: Boolean(meeting?.isLocked),
           screenShareAllowed: meeting?.settings?.participantScreenShare !== false,
           waitingRoomEnabled: Boolean(meeting?.settings?.waitingRoom),
+          removedUserIds: new Set(),
+          rejectedUserIds: new Set(),
+          breakoutRooms: new Map(),
+          breakoutAssignments: new Map(),
+          isRecording: false,
+          recordingStartedBy: null,
+          auditLog: [],
         });
       }
       return activeMeetingRooms.get(canonicalId);
@@ -333,26 +388,49 @@ export const initializeSockets = (io) => {
     /**
      * 1. JOIN ROOM / PRE-JOIN REQUEST
      */
-    socket.on('join-room', async ({ meetingId, user }) => {
-      if (!meetingId) return;
+    socket.on('join-room', async ({ meetingId, user, isHost }, callback) => {
+      if (!meetingId) {
+        if (typeof callback === 'function') callback({ error: 'meetingId is required' });
+        return;
+      }
 
       const { canonicalId, meeting } = await resolveCanonicalMeeting(meetingId);
       currentMeetingId = canonicalId;
 
       if (meeting && meeting.status === 'cancelled') {
         socket.emit('meeting-error', { message: 'This meeting was cancelled by the host.' });
+        if (typeof callback === 'function') callback({ error: 'This meeting was cancelled by the host.' });
         return;
       }
 
       const roomState = await getOrCreateRoomState(canonicalId, meeting);
+      roomState.canonicalId = canonicalId;
+      if (meetingId && meetingId !== canonicalId) {
+        activeMeetingRooms.set(meetingId, roomState);
+      }
+
       const userId = user?.userId || user?.firebaseUid || socket.id;
-      const authoritativeRole = getUserRole(userId, meeting, roomState);
+      const authoritativeRole = getUserRole(userId, meeting, roomState, Boolean(isHost || user?.role === 'HOST'));
+
+      // Check if user was previously removed by host
+      if (roomState.removedUserIds && roomState.removedUserIds.has(userId)) {
+        socket.emit('meeting-error', {
+          message: 'You were removed from this meeting by the host and cannot rejoin.',
+        });
+        if (typeof callback === 'function') {
+          callback({ error: 'You were removed from this meeting by the host and cannot rejoin.' });
+        }
+        return;
+      }
 
       // Check Meeting Lock (only non-hosts are blocked)
       if (roomState.isLocked && !isHostRole(authoritativeRole)) {
         socket.emit('meeting-locked-error', {
           message: 'This meeting is locked by the host. New participants cannot join.',
         });
+        if (typeof callback === 'function') {
+          callback({ error: 'This meeting is locked by the host.' });
+        }
         return;
       }
 
@@ -394,19 +472,25 @@ export const initializeSockets = (io) => {
         }
 
         broadcastWaitingList(canonicalId);
+        if (typeof callback === 'function') {
+          callback({ inWaitingRoom: true, role: authoritativeRole });
+        }
         return;
       }
 
       // Directly Admit into Live Room
-      await admitUserToLiveRoom(socket, canonicalId, user, authoritativeRole, meeting, roomState);
+      await admitUserToLiveRoom(socket, canonicalId, user, authoritativeRole, meeting, roomState, callback, meetingId);
     });
 
     /**
      * Helper to establish live participant session
      */
-    const admitUserToLiveRoom = async (sock, canonicalId, user, role, meeting, roomState) => {
+    const admitUserToLiveRoom = async (sock, canonicalId, user, role, meeting, roomState, callback, rawMeetingId = null) => {
       const roomKey = `meeting_${canonicalId}`;
       sock.join(roomKey);
+      if (rawMeetingId && rawMeetingId !== canonicalId) {
+        sock.join(`meeting_${rawMeetingId}`);
+      }
 
       const userId = user?.userId || user?.firebaseUid || sock.id;
 
@@ -495,16 +579,28 @@ export const initializeSockets = (io) => {
         heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
       });
 
-      // Broadcast user-joined to all other live attendees
-      sock.to(roomKey).emit('user-joined', {
+      const joinEventId = `join_${sock.id}_${nowTs}_${Math.random().toString(36).substring(2, 6)}`;
+      const joinPayload = {
+        eventId: joinEventId,
+        meetingId: canonicalId,
         socketId: sock.id,
         user: participantData,
-      });
+        participantName: participantData.name || 'Participant',
+        timestamp: nowTs,
+      };
+
+      // Broadcast user-joined and participant:joined to all other live attendees
+      sock.to(roomKey).emit('user-joined', joinPayload);
+      sock.to(roomKey).emit('participant:joined', joinPayload);
 
       // If host or co-host, provide initial waiting list
       if (canModerate(role)) {
         const waitingList = Array.from(roomState.waitingParticipants.values());
         sock.emit('waiting-list-update', { waitingParticipants: waitingList });
+      }
+
+      if (typeof callback === 'function') {
+        callback({ success: true, role, canonicalId });
       }
     };
 
@@ -674,7 +770,7 @@ export const initializeSockets = (io) => {
     });
 
     /**
-     * 5. RAISE HAND & LOWER HAND (With FIFO Ordered Timestamps)
+     * 5. RAISE HAND & LOWER HAND (With FIFO Ordered Timestamps & Sound Events)
      */
     socket.on('raise-hand', async ({ meetingId, isHandRaised }) => {
       const mid = meetingId || currentMeetingId;
@@ -690,19 +786,32 @@ export const initializeSockets = (io) => {
       }
 
       const userName = participant?.name || 'Participant';
-
-      io.in(`meeting_${mid}`).emit('user-raise-hand', {
+      const now = Date.now();
+      const eventId = `hand_${socket.id}_${isHandRaised ? 'raised' : 'lowered'}_${now}_${Math.random().toString(36).substring(2, 6)}`;
+      const handPayload = {
+        eventId,
+        meetingId: mid,
         socketId: socket.id,
         isHandRaised,
         userName,
+        participantName: userName,
         handRaisedAt: raisedAt,
-      });
+        timestamp: now,
+      };
+
+      io.in(`meeting_${mid}`).emit('user-raise-hand', handPayload);
+      if (isHandRaised) {
+        io.in(`meeting_${mid}`).emit('hand:raised', handPayload);
+      } else {
+        io.in(`meeting_${mid}`).emit('hand:lowered', handPayload);
+      }
 
       if (isHandRaised) {
         // Notify hosts and co-hosts specifically so they can see prompt to lower hand
         roomState?.participants?.forEach((p, sId) => {
           if (canModerate(p.role) && sId !== socket.id) {
             io.to(sId).emit('host-hand-raised-notification', {
+              eventId,
               socketId: socket.id,
               userName,
               handRaisedAt: raisedAt,
@@ -729,12 +838,22 @@ export const initializeSockets = (io) => {
         target.handRaisedAt = null;
       }
 
-      io.in(`meeting_${mid}`).emit('user-raise-hand', {
+      const now = Date.now();
+      const lowerEventId = `hand_${targetSocketId}_lowered_${now}_${Math.random().toString(36).substring(2, 6)}`;
+      const lowerPayload = {
+        eventId: lowerEventId,
+        meetingId: mid,
         socketId: targetSocketId,
         isHandRaised: false,
         handRaisedAt: null,
         loweredByHost: true,
-      });
+        userName: target?.name || 'Participant',
+        participantName: target?.name || 'Participant',
+        timestamp: now,
+      };
+
+      io.in(`meeting_${mid}`).emit('user-raise-hand', lowerPayload);
+      io.in(`meeting_${mid}`).emit('hand:lowered', lowerPayload);
     });
 
     socket.on('lower-all-hands', ({ meetingId }) => {
@@ -748,60 +867,141 @@ export const initializeSockets = (io) => {
         return;
       }
 
+      const now = Date.now();
       roomState.participants.forEach((p, sId) => {
         if (p.isHandRaised) {
           p.isHandRaised = false;
           p.handRaisedAt = null;
-          io.in(`meeting_${mid}`).emit('user-raise-hand', {
+          const lowerPayload = {
+            eventId: `hand_${sId}_lowered_${now}_${Math.random().toString(36).substring(2, 6)}`,
+            meetingId: mid,
             socketId: sId,
             isHandRaised: false,
             handRaisedAt: null,
             loweredByHost: true,
-          });
+            userName: p.name || 'Participant',
+            participantName: p.name || 'Participant',
+            timestamp: now,
+          };
+          io.in(`meeting_${mid}`).emit('user-raise-hand', lowerPayload);
+          io.in(`meeting_${mid}`).emit('hand:lowered', lowerPayload);
         }
       });
     });
 
     /**
-     * 6. REACTIONS (👍, ❤️, 😂, 👏, 😮, 🎉, 🙌)
+     * 6. REACTIONS (👍, ❤️, 😂, 👏, 😮, 🎉, 🙌) WITH RATE LIMITING & REDUCED SPAM
      */
-    socket.on('send-reaction', ({ meetingId, reaction }) => {
+    const reactionRateLimits = new Map();
+    const chatRateLimits = new Map();
+
+    const checkRateLimit = (limiterMap, sId, maxCount = 8, windowMs = 4000) => {
+      const now = Date.now();
+      let record = limiterMap.get(sId);
+      if (!record || now > record.resetAt) {
+        record = { count: 1, resetAt: now + windowMs };
+        limiterMap.set(sId, record);
+        return false;
+      }
+      record.count += 1;
+      return record.count > maxCount;
+    };
+
+    const handleReaction = ({ meetingId, reaction }, callback) => {
       const mid = meetingId || currentMeetingId;
       const roomState = activeMeetingRooms.get(mid);
       const allowedReactions = ['👍', '❤️', '😂', '👏', '😮', '🎉', '🙌'];
 
-      if (!allowedReactions.includes(reaction)) return;
+      if (!allowedReactions.includes(reaction)) {
+        if (typeof callback === 'function') callback({ error: 'Invalid reaction' });
+        return;
+      }
+
+      // Rate limit reactions
+      if (checkRateLimit(reactionRateLimits, socket.id, 6, 3000)) {
+        socket.emit('rate-limit-exceeded', {
+          type: 'reaction',
+          message: 'Reaction rate limit exceeded',
+        });
+        if (typeof callback === 'function') callback({ error: 'Rate limit exceeded' });
+        return;
+      }
 
       const caller = roomState?.participants?.get(socket.id);
       const userName = caller?.name || 'Participant';
 
-      io.in(`meeting_${mid}`).emit('receive-reaction', {
+      const payload = {
         socketId: socket.id,
         reaction,
         userName,
-        id: 'react_' + Date.now() + Math.random(),
-      });
-    });
+        id: 'react_' + Date.now() + Math.random().toString(36).substring(2, 6),
+      };
+
+      emitToRoom(mid, 'receive-reaction', payload);
+      emitToRoom(mid, 'reaction:received', payload);
+      if (typeof callback === 'function') callback({ success: true });
+    };
+
+    socket.on('send-reaction', handleReaction);
+    socket.on('reaction:send', handleReaction);
 
     /**
-     * 7. CHAT (PUBLIC & PRIVATE MESSAGES PERSISTED IN MONGODB)
+     * 7. CHAT (PUBLIC & PRIVATE MESSAGES PERSISTED WITH SIZE LIMITS & SANITIZATION)
      */
-    socket.on('send-chat-message', async ({ meetingId, message }) => {
-      const mid = meetingId || currentMeetingId;
-      if (!message || !message.text?.trim()) return;
+    const handleChatMessage = async (payload, callback) => {
+      const mid = payload?.meetingId || currentMeetingId;
+      const rawMsg = payload?.message || payload || {};
+      const rawText = typeof rawMsg.text === 'string' ? rawMsg.text : typeof payload?.text === 'string' ? payload.text : '';
+
+      if (!rawText || !rawText.trim()) {
+        if (typeof callback === 'function') callback({ error: 'Message text cannot be empty' });
+        return;
+      }
+
+      // Check max length limit (2,000 characters)
+      if (rawText.length > 2000) {
+        socket.emit('chat-error', { message: 'Message cannot exceed 2,000 characters.' });
+        if (typeof callback === 'function') callback({ error: 'Message cannot exceed 2,000 characters' });
+        return;
+      }
+
+      // Rate limiting: max 10 messages per 5s
+      if (checkRateLimit(chatRateLimits, socket.id, 10, 5000)) {
+        socket.emit('rate-limit-exceeded', {
+          type: 'chat',
+          message: 'You are sending messages too quickly. Please wait a moment.',
+        });
+        if (typeof callback === 'function') callback({ error: 'Rate limit exceeded' });
+        return;
+      }
 
       const roomState = activeMeetingRooms.get(mid);
       const sender = roomState?.participants?.get(socket.id);
-      const senderName = sender?.name || message.senderName || 'Participant';
-      const senderPhoto = sender?.profilePhoto || message.senderPhoto || '';
+      const senderName = sender?.name || rawMsg.senderName || 'Participant';
+      const senderPhoto = sender?.profilePhoto || rawMsg.senderPhoto || '';
       const senderUserId = sender?.userId || '';
 
-      const isPrivate = Boolean(message.isPrivate && message.recipientSocketId);
+      // HTML and script tag sanitization
+      const sanitizedText = rawText
+        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+        .replace(/on\w+\s*=\s*["'][^"']*["']/gi, '');
+
+      const isPrivate = Boolean((rawMsg.isPrivate || payload?.isPrivate) && (rawMsg.recipientSocketId || payload?.recipientSocketId));
+      const recipientSocketId = rawMsg.recipientSocketId || payload?.recipientSocketId;
+
+      // Verify recipient membership for private message
+      if (isPrivate) {
+        if (!roomState || !roomState.participants.has(recipientSocketId)) {
+          socket.emit('chat-error', { message: 'Recipient is not currently in this meeting.' });
+          if (typeof callback === 'function') callback({ error: 'Recipient not in meeting' });
+          return;
+        }
+      }
 
       const chatPayload = {
         meetingId: mid,
         type: isPrivate ? 'private' : 'user',
-        text: message.text.trim(),
+        text: sanitizedText,
         sender: {
           userId: senderUserId,
           name: senderName,
@@ -819,22 +1019,34 @@ export const initializeSockets = (io) => {
       const savedMsg = await saveChatMessage(chatPayload);
 
       if (isPrivate) {
-        // Send only to sender and recipient
         socket.emit('receive-chat-message', { ...savedMsg, socketId: socket.id });
-        io.to(message.recipientSocketId).emit('receive-chat-message', {
+        socket.emit('chat:message', { ...savedMsg, socketId: socket.id });
+        io.to(recipientSocketId).emit('receive-chat-message', {
+          ...savedMsg,
+          socketId: socket.id,
+        });
+        io.to(recipientSocketId).emit('chat:message', {
           ...savedMsg,
           socketId: socket.id,
         });
       } else {
-        // Broadcast publicly to entire room
-        io.in(`meeting_${mid}`).emit('receive-chat-message', {
+        emitToRoom(mid, 'receive-chat-message', {
+          ...savedMsg,
+          socketId: socket.id,
+        });
+        emitToRoom(mid, 'chat:message', {
           ...savedMsg,
           socketId: socket.id,
         });
       }
-    });
 
-    socket.on('get-chat-history', async ({ meetingId }) => {
+      if (typeof callback === 'function') callback({ success: true, message: savedMsg });
+    };
+
+    socket.on('send-chat-message', handleChatMessage);
+    socket.on('chat:send', handleChatMessage);
+
+    const handleChatHistory = async ({ meetingId }, callback) => {
       const mid = meetingId || currentMeetingId;
       const { connected } = getDbStatus();
 
@@ -857,8 +1069,15 @@ export const initializeSockets = (io) => {
         );
       }
 
+      if (typeof callback === 'function') {
+        callback({ messages: history });
+      }
       socket.emit('chat-history', { messages: history });
-    });
+      socket.emit('chat:history', { messages: history });
+    };
+
+    socket.on('get-chat-history', handleChatHistory);
+    socket.on('chat:history', handleChatHistory);
 
     /**
      * 8. HOST & CO-HOST MODERATION CONTROLS
@@ -933,13 +1152,35 @@ export const initializeSockets = (io) => {
         return;
       }
 
+      // Add to removed users set to prevent immediate re-joining
+      if (target?.userId) {
+        roomState.removedUserIds.add(target.userId);
+      }
+
       // Instruct target to disconnect
       io.to(targetSocketId).emit('force-disconnect', {
         message: 'You were removed from the meeting by the host.',
       });
+      io.to(targetSocketId).emit('removed-from-meeting', {
+        message: 'You were removed from the meeting by the host.',
+      });
+
+      const now = Date.now();
+      const removeEventId = `leave_${targetSocketId}_${now}_${Math.random().toString(36).substring(2, 6)}`;
+      const removePayload = {
+        eventId: removeEventId,
+        meetingId: mid,
+        socketId: targetSocketId,
+        reason: 'removed_by_host',
+        userId: target?.userId,
+        participantName: target?.name || 'Participant',
+        user: target,
+        timestamp: now,
+      };
 
       roomState.participants.delete(targetSocketId);
-      io.in(`meeting_${mid}`).emit('user-left', { socketId: targetSocketId });
+      emitToRoom(mid, 'user-left', removePayload);
+      emitToRoom(mid, 'participant:left', removePayload);
       broadcastMeetingPresence(mid);
     });
 
@@ -1065,6 +1306,306 @@ export const initializeSockets = (io) => {
       io.in(`meeting_${mid}`).emit('screen-share-permission-changed', { allowed });
     });
 
+    // Toggle Waiting Room at runtime (HOST ONLY)
+    socket.on('toggle-waiting-room', async ({ meetingId, enabled }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can change waiting room settings.' });
+        return;
+      }
+
+      roomState.waitingRoomEnabled = Boolean(enabled);
+      emitToRoom(mid, 'waiting-room-changed', { enabled: roomState.waitingRoomEnabled });
+    });
+
+    // Transfer Host Privileges (HOST ONLY)
+    socket.on('transfer-host', async ({ meetingId, targetSocketId, targetUserId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !isHostRole(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only the meeting host can transfer host privileges.' });
+        return;
+      }
+
+      const target = roomState.participants.get(targetSocketId);
+      if (!target) return;
+
+      caller.role = ROLES.CO_HOST;
+      target.role = ROLES.HOST;
+      roomState.hostUserId = targetUserId;
+
+      emitToRoom(mid, 'host-transferred', {
+        previousHostSocketId: socket.id,
+        newHostSocketId: targetSocketId,
+        newHostUserId: targetUserId,
+        newHostName: target.name,
+      });
+
+      emitToRoom(mid, 'role-changed', {
+        socketId: targetSocketId,
+        targetUserId,
+        role: ROLES.HOST,
+        newRole: ROLES.HOST,
+      });
+      emitToRoom(mid, 'role-changed', {
+        socketId: socket.id,
+        targetUserId: caller.userId,
+        role: ROLES.CO_HOST,
+        newRole: ROLES.CO_HOST,
+      });
+    });
+
+    // Meeting Recording Broadcast
+    socket.on('recording:start', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can start meeting recording.' });
+        return;
+      }
+
+      roomState.isRecording = true;
+      roomState.recordingStartedBy = caller.name;
+
+      emitToRoom(mid, 'recording:started', {
+        startedBy: caller.name,
+        startedAt: Date.now(),
+      });
+    });
+
+    socket.on('recording:stop', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can stop meeting recording.' });
+        return;
+      }
+
+      roomState.isRecording = false;
+      roomState.recordingStartedBy = null;
+
+      emitToRoom(mid, 'recording:stopped', {
+        stoppedBy: caller.name,
+        stoppedAt: Date.now(),
+      });
+    });
+
+    // Live Captions Streaming
+    socket.on('caption:send', ({ meetingId, text, language, speakerName }) => {
+      const mid = meetingId || currentMeetingId;
+      if (!text || typeof text !== 'string' || !text.trim()) return;
+
+      const roomState = activeMeetingRooms.get(mid);
+      const caller = roomState?.participants?.get(socket.id);
+      const name = speakerName || caller?.name || 'Speaker';
+
+      emitToRoom(mid, 'caption:stream', {
+        id: 'cap_' + Date.now() + Math.random().toString(36).substring(2, 6),
+        socketId: socket.id,
+        speakerName: name,
+        text: text.trim().slice(0, 500),
+        language: language || 'en-US',
+        timestamp: Date.now(),
+      });
+    });
+
+    // Network Quality Broadcast
+    socket.on('network-quality-update', ({ meetingId, quality }) => {
+      const mid = meetingId || currentMeetingId;
+      if (!quality) return;
+
+      emitToRoom(mid, 'participant-network-quality', {
+        socketId: socket.id,
+        quality,
+      }, true);
+      emitToRoom(mid, 'network-quality-update', {
+        socketId: socket.id,
+        quality,
+      }, true);
+    });
+
+    /**
+     * 8c. BREAKOUT ROOMS
+     */
+    socket.on('breakout:create-rooms', ({ meetingId, rooms }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts can manage breakout rooms.' });
+        return;
+      }
+
+      roomState.breakoutRooms = new Map();
+      (rooms || []).forEach((r) => {
+        roomState.breakoutRooms.set(r.id, {
+          id: r.id,
+          name: r.name,
+          participants: new Set(),
+        });
+      });
+
+      emitToRoom(mid, 'breakout:rooms-created', {
+        rooms: Array.from(roomState.breakoutRooms.values()).map((r) => ({
+          id: r.id,
+          name: r.name,
+          participantCount: r.participants.size,
+        })),
+      });
+    });
+
+    socket.on('breakout:assign-participants', ({ meetingId, assignments }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts can assign breakout rooms.' });
+        return;
+      }
+
+      roomState.breakoutAssignments = new Map(Object.entries(assignments || {}));
+      emitToRoom(mid, 'breakout:assignments-updated', {
+        assignments: Object.fromEntries(roomState.breakoutAssignments.entries()),
+      });
+    });
+
+    socket.on('breakout:open-all', ({ meetingId, durationMinutes }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts can open breakout rooms.' });
+        return;
+      }
+
+      const roomsList = Array.from(roomState.breakoutRooms.values()).map((r) => ({
+        id: r.id,
+        name: r.name,
+      }));
+
+      emitToRoom(mid, 'breakout:rooms-opened', {
+        rooms: roomsList,
+        assignments: Object.fromEntries(roomState.breakoutAssignments?.entries?.() || []),
+        durationMinutes: durationMinutes || 15,
+        openedAt: Date.now(),
+      });
+    });
+
+    socket.on('breakout:join-room', ({ meetingId, breakoutId }, callback) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState || !roomState.breakoutRooms.has(breakoutId)) {
+        if (typeof callback === 'function') callback({ error: 'Breakout room not found' });
+        return;
+      }
+
+      const breakout = roomState.breakoutRooms.get(breakoutId);
+      breakout.participants.add(socket.id);
+
+      const breakoutSubRoom = `meeting_${mid}_breakout_${breakoutId}`;
+      socket.join(breakoutSubRoom);
+
+      socket.to(breakoutSubRoom).emit('breakout:user-joined', {
+        socketId: socket.id,
+        user: roomState.participants.get(socket.id),
+        breakoutId,
+      });
+
+      socket.emit('breakout:joined-success', {
+        breakoutId,
+        roomName: breakout.name,
+      });
+
+      if (typeof callback === 'function') {
+        callback({ success: true, breakoutId, roomName: breakout.name });
+      }
+    });
+
+    socket.on('breakout:leave-room', ({ meetingId, breakoutId }, callback) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) {
+        if (typeof callback === 'function') callback({ success: true });
+        return;
+      }
+
+      if (breakoutId && roomState.breakoutRooms.has(breakoutId)) {
+        const breakout = roomState.breakoutRooms.get(breakoutId);
+        breakout.participants.delete(socket.id);
+        const breakoutSubRoom = `meeting_${mid}_breakout_${breakoutId}`;
+        socket.leave(breakoutSubRoom);
+        socket.to(breakoutSubRoom).emit('breakout:user-left', {
+          socketId: socket.id,
+          breakoutId,
+        });
+      }
+
+      socket.emit('breakout:returned-to-main');
+      if (typeof callback === 'function') {
+        callback({ success: true });
+      }
+    });
+
+    socket.on('breakout:close-all', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts can close breakout rooms.' });
+        return;
+      }
+
+      roomState.breakoutRooms.forEach((b) => {
+        b.participants.forEach((sId) => {
+          const s = io.sockets.sockets.get(sId);
+          if (s) {
+            s.leave(`meeting_${mid}_breakout_${b.id}`);
+          }
+        });
+        b.participants.clear();
+      });
+
+      emitToRoom(mid, 'breakout:rooms-closed', {
+        message: 'The host has ended breakout rooms. All participants have returned to the main room.',
+      });
+    });
+
+    socket.on('breakout:broadcast-message', ({ meetingId, message }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) return;
+
+      emitToRoom(mid, 'breakout:announcement', {
+        message: String(message || '').trim().slice(0, 500),
+        sender: caller.name,
+        timestamp: Date.now(),
+      });
+    });
+
     // End Meeting for Everyone (HOST ONLY)
     socket.on('end-meeting-for-all', async ({ meetingId }) => {
       const mid = meetingId || currentMeetingId;
@@ -1149,12 +1690,22 @@ export const initializeSockets = (io) => {
 
           logger.info(`Participant ${departingUser.name} (${socket.id}) ${reason} meeting ${currentMeetingId}. Remaining: ${roomState.participants.size}`);
 
-          // Broadcast peer disconnection
-          socket.to(roomKey).emit('user-left', {
+          const now = Date.now();
+          const leaveEventId = `leave_${socket.id}_${now}_${Math.random().toString(36).substring(2, 6)}`;
+          const leavePayload = {
+            eventId: leaveEventId,
+            meetingId: currentMeetingId,
             socketId: socket.id,
             reason,
             userId: departingUser.userId,
-          });
+            participantName: departingUser.name || 'Participant',
+            user: departingUser,
+            timestamp: now,
+          };
+
+          // Broadcast peer disconnection
+          socket.to(roomKey).emit('user-left', leavePayload);
+          socket.to(roomKey).emit('participant:left', leavePayload);
 
           // Record participant disconnected in database
           recordParticipantDisconnected(currentMeetingId, departingUser, reason).catch((err) => {

@@ -242,7 +242,7 @@ export const checkStartingSoonMeetings = async () => {
       message: `"${m.title}" is scheduled to start in less than 15 minutes.`,
       meetingId: m.meetingId,
       meetingTitle: m.title,
-      actor: { userId: 'system', name: 'MeetFlow System' },
+      actor: { userId: 'system', name: 'Vilo System' },
     });
 
     // 2. Real Email Reminders to all participants

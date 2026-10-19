@@ -14,6 +14,8 @@ export const MeetingTopBar = ({
   canModerate = false,
   participantsCount = 1,
   onToggleParticipants,
+  isRecording = false,
+  activeBreakoutName = '',
 }) => {
   const [currentTime, setCurrentTime] = useState(() => {
     return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
@@ -73,8 +75,24 @@ export const MeetingTopBar = ({
         </button>
       </div>
 
-      {/* Right: Layout Button, Hand Raised Pill (with FIFO Queue), Participants Count */}
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* Right: Recording Badge, Breakout Room Badge, Layout Button, Hand Raised Pill, Participants Count */}
+      <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        {/* REC Recording Status Badge */}
+        {isRecording && (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-500/20 border border-rose-500/40 text-rose-300 shadow-sm animate-pulse">
+            <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+            <span>REC</span>
+          </div>
+        )}
+
+        {/* Active Breakout Room Indicator */}
+        {activeBreakoutName && (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-purple-500/20 border border-purple-500/30 text-purple-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-purple-400" />
+            <span className="truncate max-w-[120px]">{activeBreakoutName}</span>
+          </div>
+        )}
+
         <button
           type="button"
           className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer hidden sm:flex items-center justify-center"

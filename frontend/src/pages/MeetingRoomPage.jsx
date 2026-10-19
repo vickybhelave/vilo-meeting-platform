@@ -19,6 +19,8 @@ import {
   ChevronRight,
   ChevronLeft,
   Monitor,
+  Volume2,
+  Megaphone,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useWebRTC } from '../hooks/useWebRTC.js';
@@ -33,8 +35,13 @@ import MeetingTopBar from '../components/MeetingTopBar.jsx';
 import InMeetingChatDrawer from '../components/InMeetingChatDrawer.jsx';
 import InMeetingParticipantsDrawer from '../components/InMeetingParticipantsDrawer.jsx';
 import InMeetingTranscriptDrawer from '../components/InMeetingTranscriptDrawer.jsx';
+import LiveCaptionsOverlay from '../components/LiveCaptionsOverlay.jsx';
+import BreakoutRoomsModal from '../components/BreakoutRoomsModal.jsx';
+import SoundSettingsModal from '../components/SoundSettingsModal.jsx';
+import MeetingActivityToasts from '../components/MeetingActivityToasts.jsx';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import UserAvatar from '../components/UserAvatar.jsx';
+import soundService from '../services/soundService.js';
 
 export const MeetingRoomPage = () => {
   const { meetingId } = useParams();
@@ -61,10 +68,18 @@ export const MeetingRoomPage = () => {
   const [chatOpen, setChatOpen] = useState(false);
   const [participantsOpen, setParticipantsOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const [pinnedSocketId, setPinnedSocketId] = useState(null);
   const [isRightGalleryOpen, setIsRightGalleryOpen] = useState(true);
+
+  // Phase 6: Live Captions State (English / Hindi)
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionLanguage, setCaptionLanguage] = useState('en-US');
+
+  // Phase 8: Breakout Rooms Modal State
+  const [breakoutModalOpen, setBreakoutModalOpen] = useState(false);
 
   // Track live call start time (persists through refresh for accurate count-up)
   const [callStartTime] = useState(() => {
@@ -158,7 +173,73 @@ export const MeetingRoomPage = () => {
     endMeetingForAll,
     lowerParticipantHand,
     lowerAllHands,
+    activityToasts,
+    dismissActivityToast,
+    // Phase 2: Host controls & waiting room runtime toggle
+    waitingRoomEnabled,
+    toggleWaitingRoom,
+    transferHost,
+    // Phase 3: Network Quality Indicators
+    networkQuality,
+    remoteQualityMap,
+    // Phase 5: Server-wide recording broadcast
+    isMeetingRecorded,
+    startMeetingRecordingBroadcast,
+    stopMeetingRecordingBroadcast,
+    // Phase 6: Live captions stream
+    liveCaptions,
+    sendLiveCaption,
+    // Phase 8: Breakout rooms
+    breakoutRooms,
+    activeBreakoutId,
+    activeBreakoutName,
+    breakoutAssignments,
+    breakoutAnnouncement,
+    breakoutOpenStatus,
+    createBreakoutRooms,
+    assignBreakoutParticipants,
+    openAllBreakoutRooms,
+    joinBreakoutRoom,
+    leaveBreakoutRoom,
+    closeAllBreakoutRooms,
+    broadcastBreakoutAnnouncement,
   } = useWebRTC();
+
+  // Handle Recording start/stop with server notification
+  const handleStartRecording = async () => {
+    const started = await startRecording();
+    if (started) {
+      startMeetingRecordingBroadcast(displayName);
+    }
+  };
+
+  const handleStopRecording = () => {
+    stopRecording();
+    stopMeetingRecordingBroadcast();
+  };
+
+  // Handle live captions toggle & language change
+  const handleToggleCaptions = () => {
+    if (captionsEnabled) {
+      stopTranscription();
+      setCaptionsEnabled(false);
+    } else {
+      setCaptionsEnabled(true);
+      startTranscription(captionLanguage, (text, isFinal, lang) => {
+        sendLiveCaption(text, lang);
+      });
+    }
+  };
+
+  const handleCaptionLanguageChange = (newLang) => {
+    setCaptionLanguage(newLang);
+    if (captionsEnabled) {
+      stopTranscription();
+      startTranscription(newLang, (text, isFinal, lang) => {
+        sendLiveCaption(text, lang);
+      });
+    }
+  };
 
   const preJoinVideoRef = useRef(null);
   const previousMessagesCountRef = useRef(0);
@@ -323,6 +404,9 @@ export const MeetingRoomPage = () => {
       }
       setPasscodeVerified(true);
     }
+
+    // Unlock Web Audio context on user join action
+    soundService.unlock();
 
     setInCall(true);
 
@@ -720,6 +804,15 @@ export const MeetingRoomPage = () => {
             </button>
 
             <button
+              onClick={() => setSoundSettingsOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition cursor-pointer"
+              title="Meeting sound settings"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="hidden sm:inline">Sounds</span>
+            </button>
+
+            <button
               onClick={() => navigate('/dashboard')}
               className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900 transition"
               title="Dashboard"
@@ -948,7 +1041,7 @@ export const MeetingRoomPage = () => {
 
   return (
     <div className="h-screen w-screen bg-[#121314] text-white flex flex-col justify-between relative overflow-hidden select-none font-sans">
-      {/* Google Meet Top Bar (Time | Title ⓘ + Hand Raised Queue Dropdown) */}
+      {/* Google Meet Top Bar (Time | Title ⓘ + Hand Raised Queue Dropdown + Recording & Breakout Badges) */}
       <MeetingTopBar
         title={meeting.title || meeting.meetingCode || 'Instant Meeting'}
         meetingId={meeting.meetingCode || meeting.meetingId}
@@ -961,7 +1054,35 @@ export const MeetingRoomPage = () => {
         canModerate={role === 'HOST' || role === 'host' || role === 'CO_HOST' || role === 'co-host'}
         participantsCount={totalCount}
         onToggleParticipants={() => setParticipantsOpen(!participantsOpen)}
+        isRecording={isRecording || isMeetingRecorded}
+        activeBreakoutName={activeBreakoutName}
       />
+
+      {/* Breakout Room Status Banner & Return Control */}
+      {activeBreakoutId && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 bg-purple-950/90 border border-purple-500/40 text-purple-200 px-4 py-1.5 rounded-full shadow-lg flex items-center gap-3 text-xs backdrop-blur-md animate-fadeIn">
+          <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+          <span className="font-semibold">In Breakout Room: {activeBreakoutName || 'Breakout'}</span>
+          <button
+            type="button"
+            onClick={leaveBreakoutRoom}
+            className="px-2.5 py-0.5 rounded-full bg-purple-600 hover:bg-purple-500 text-white font-medium transition cursor-pointer text-[11px]"
+          >
+            Return to Main Meeting
+          </button>
+        </div>
+      )}
+
+      {/* Breakout Announcement Toast */}
+      {breakoutAnnouncement && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 max-w-md w-full bg-indigo-950/95 border border-indigo-500/50 text-indigo-100 p-3 rounded-2xl shadow-2xl flex items-start gap-2.5 backdrop-blur-md animate-bounce">
+          <Megaphone className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+          <div className="text-xs">
+            <span className="font-bold text-indigo-300">Host Announcement: </span>
+            <span>{breakoutAnnouncement}</span>
+          </div>
+        </div>
+      )}
 
       {/* Host Hand Raised Alert Toast */}
       {handRaisedAlert && (
@@ -1088,6 +1209,7 @@ export const MeetingRoomPage = () => {
                             activeReaction={participantReactions?.get(p.socketId)?.reaction}
                             isPinned={pinnedSocketId === p.socketId}
                             onPin={() => setPinnedSocketId(pinnedSocketId === p.socketId ? null : p.socketId)}
+                            networkQuality={remoteQualityMap?.get(p.socketId)}
                           />
                         </div>
                       );
@@ -1120,6 +1242,7 @@ export const MeetingRoomPage = () => {
                       activeReaction={participantReactions?.get(p.socketId)?.reaction}
                       isPinned={false}
                       onPin={() => setPinnedSocketId(p.socketId)}
+                      networkQuality={remoteQualityMap?.get(p.socketId)}
                     />
                   );
                 })()}
@@ -1142,6 +1265,7 @@ export const MeetingRoomPage = () => {
                   activeReaction={participantReactions?.get('local')?.reaction}
                   isPinned={false}
                   onPin={() => setPinnedSocketId('local')}
+                  networkQuality={networkQuality}
                 />
               </div>
             </div>
@@ -1162,6 +1286,7 @@ export const MeetingRoomPage = () => {
                 activeReaction={participantReactions?.get('local')?.reaction}
                 isPinned={pinnedSocketId === 'local'}
                 onPin={() => setPinnedSocketId(pinnedSocketId === 'local' ? null : 'local')}
+                networkQuality={networkQuality}
               />
 
               {/* Remote Participants Tiles (Real WebRTC streams) */}
@@ -1185,6 +1310,7 @@ export const MeetingRoomPage = () => {
                     activeReaction={participantReactions?.get(p.socketId)?.reaction}
                     isPinned={pinnedSocketId === p.socketId}
                     onPin={() => setPinnedSocketId(pinnedSocketId === p.socketId ? null : p.socketId)}
+                    networkQuality={remoteQualityMap?.get(p.socketId)}
                   />
                 );
               })}
@@ -1212,6 +1338,10 @@ export const MeetingRoomPage = () => {
           waitingParticipants={waitingParticipants}
           isMeetingLocked={isMeetingLocked}
           screenShareAllowed={screenShareAllowed}
+          waitingRoomEnabled={waitingRoomEnabled}
+          onToggleWaitingRoom={toggleWaitingRoom}
+          onTransferHost={transferHost}
+          onOpenBreakoutRooms={() => setBreakoutModalOpen(true)}
           isLocalAudioMuted={isAudioMuted}
           isLocalVideoMuted={isVideoMuted}
           isLocalHandRaised={isHandRaised}
@@ -1245,6 +1375,40 @@ export const MeetingRoomPage = () => {
           onStopTranscription={stopTranscription}
           onClearTranscripts={clearTranscripts}
         />
+
+        {/* Live Captions Subtitle Overlay (Hindi & English with Web Speech API & Socket stream) */}
+        <LiveCaptionsOverlay
+          isEnabled={captionsEnabled}
+          onClose={() => {
+            setCaptionsEnabled(false);
+            stopTranscription();
+          }}
+          captions={liveCaptions}
+          interimText={interimText}
+          currentSpeaker={displayName}
+          selectedLanguage={captionLanguage}
+          onLanguageChange={handleCaptionLanguageChange}
+        />
+
+        {/* Breakout Rooms Modal for Host & Attendees */}
+        <BreakoutRoomsModal
+          isOpen={breakoutModalOpen}
+          onClose={() => setBreakoutModalOpen(false)}
+          isHost={isHost}
+          breakoutRooms={breakoutRooms}
+          breakoutAssignments={breakoutAssignments}
+          remoteParticipants={remoteParticipants}
+          activeBreakoutId={activeBreakoutId}
+          activeBreakoutName={activeBreakoutName}
+          breakoutOpenStatus={breakoutOpenStatus}
+          onCreateRooms={createBreakoutRooms}
+          onAssignParticipants={assignBreakoutParticipants}
+          onOpenAll={openAllBreakoutRooms}
+          onCloseAll={closeAllBreakoutRooms}
+          onJoinRoom={joinBreakoutRoom}
+          onLeaveRoom={leaveBreakoutRoom}
+          onBroadcastAnnouncement={broadcastBreakoutAnnouncement}
+        />
       </div>
 
       {/* Meeting Toolbar */}
@@ -1256,8 +1420,13 @@ export const MeetingRoomPage = () => {
         chatOpen={chatOpen}
         participantsOpen={participantsOpen}
         transcriptOpen={transcriptOpen}
+        captionsEnabled={captionsEnabled}
         participantsCount={totalCount}
         unreadMessagesCount={unreadCount}
+        isRecording={isRecording || isMeetingRecorded}
+        recordingDuration={recordingDuration}
+        callStartTime={callStartTime}
+        isHost={isHost}
         onToggleAudio={toggleAudio}
         onToggleVideo={toggleVideo}
         onToggleScreenShare={isScreenSharing ? stopScreenShare : startScreenShare}
@@ -1266,11 +1435,27 @@ export const MeetingRoomPage = () => {
         onToggleChat={() => setChatOpen(!chatOpen)}
         onToggleParticipants={() => setParticipantsOpen(!participantsOpen)}
         onToggleTranscript={() => setTranscriptOpen(!transcriptOpen)}
+        onToggleCaptions={handleToggleCaptions}
+        onOpenBreakoutRooms={() => setBreakoutModalOpen(true)}
+        onStartRecording={handleStartRecording}
+        onStopRecording={handleStopRecording}
         onLeave={handleLeaveMeeting}
         onCopyLink={handleCopyLink}
         copiedLink={copiedLink}
         meetingId={meeting.meetingCode || meeting.meetingId}
-        callStartTime={callStartTime}
+        onOpenSoundSettings={() => setSoundSettingsOpen(true)}
+      />
+
+      {/* In-Meeting Activity Notification Toasts (Google Meet style) */}
+      <MeetingActivityToasts
+        notifications={activityToasts}
+        onDismiss={dismissActivityToast}
+      />
+
+      {/* Meeting Sound Settings Modal */}
+      <SoundSettingsModal
+        isOpen={soundSettingsOpen}
+        onClose={() => setSoundSettingsOpen(false)}
       />
 
       {/* Meeting Exit / Moderation Notice Modal */}

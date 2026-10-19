@@ -18,7 +18,7 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
 
   const isSupported = Boolean(SpeechRecognition);
 
-  const startTranscription = useCallback(() => {
+  const startTranscription = useCallback((lang = 'en-US', onCaptionBroadcast = null) => {
     setTranscriptionError('');
 
     if (!isSupported) {
@@ -40,7 +40,7 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
 
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = 'en-US';
+      recognition.lang = lang || 'en-US';
 
       recognition.onstart = () => {
         setIsTranscribing(true);
@@ -62,7 +62,12 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
               speaker: userName || 'Speaker',
               text,
               timestamp: new Date().toISOString(),
+              language: lang || 'en-US',
             };
+
+            if (typeof onCaptionBroadcast === 'function') {
+              onCaptionBroadcast(text, true, lang || 'en-US');
+            }
 
             setTranscripts((prev) => {
               const updated = [...prev, newEntry];
@@ -77,6 +82,9 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
             setInterimText('');
           } else {
             currentInterim += (currentInterim ? ' ' : '') + text;
+            if (typeof onCaptionBroadcast === 'function' && currentInterim) {
+              onCaptionBroadcast(currentInterim, false, lang || 'en-US');
+            }
           }
         }
 

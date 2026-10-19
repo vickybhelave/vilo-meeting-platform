@@ -17,6 +17,13 @@ import {
   ChevronUp,
   Sparkles,
   LayoutGrid,
+  Volume2,
+  VolumeX,
+  Sliders,
+  Circle,
+  StopCircle,
+  FileText,
+  Grid,
 } from 'lucide-react';
 
 export const MeetingToolbar = ({
@@ -28,11 +35,13 @@ export const MeetingToolbar = ({
   participantsOpen,
   reactionsDrawerOpen = false,
   transcriptOpen = false,
+  captionsEnabled = false,
   participantsCount = 1,
   unreadMessagesCount = 0,
   isRecording = false,
   recordingDuration = 0,
   callStartTime = null,
+  isHost = false,
   onToggleAudio,
   onToggleVideo,
   onToggleScreenShare,
@@ -42,11 +51,14 @@ export const MeetingToolbar = ({
   onToggleChat,
   onToggleParticipants,
   onToggleTranscript,
+  onToggleCaptions,
+  onOpenBreakoutRooms,
   onStartRecording,
   onStopRecording,
   onLeave,
   onCopyLink,
   copiedLink,
+  onOpenSoundSettings,
   meetingId = '',
 }) => {
   const [reactionsOpen, setReactionsOpen] = useState(false);
@@ -125,8 +137,9 @@ export const MeetingToolbar = ({
           </button>
           <button
             type="button"
+            onClick={onOpenSoundSettings}
             className="px-1.5 py-2 text-slate-400 hover:text-white transition cursor-pointer"
-            title="Audio settings"
+            title="Audio & Sound settings"
           >
             <ChevronUp className="w-3.5 h-3.5" />
           </button>
@@ -208,16 +221,16 @@ export const MeetingToolbar = ({
         </div>
 
         {/* 5. Closed Captions (CC) Toggle */}
-        {onToggleTranscript && (
+        {(onToggleCaptions || onToggleTranscript) && (
           <button
             type="button"
-            onClick={onToggleTranscript}
+            onClick={onToggleCaptions || onToggleTranscript}
             className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
-              transcriptOpen
+              captionsEnabled || transcriptOpen
                 ? 'bg-[#a8c7fa] text-[#041e49]'
                 : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
             }`}
-            title="Turn on captions"
+            title={captionsEnabled || transcriptOpen ? 'Turn off captions' : 'Turn on captions'}
           >
             <Captions className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
@@ -237,7 +250,17 @@ export const MeetingToolbar = ({
           <Hand className={`w-4 h-4 sm:w-5 sm:h-5 ${isHandRaised ? 'fill-[#041e49]' : ''}`} />
         </button>
 
-        {/* 7. More Options (Three vertical dots) */}
+        {/* 7. Sound Settings Button */}
+        <button
+          type="button"
+          onClick={onOpenSoundSettings}
+          className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#3c4043] hover:bg-[#4a4e52] text-white flex items-center justify-center transition cursor-pointer"
+          title="Meeting sound settings"
+        >
+          <Volume2 className="w-4 h-4 sm:w-5 sm:h-5" />
+        </button>
+
+        {/* 8. More Options (Three vertical dots) */}
         <div className="relative" ref={moreRef}>
           <button
             type="button"
@@ -249,14 +272,86 @@ export const MeetingToolbar = ({
           </button>
 
           {moreOpen && (
-            <div className="absolute bottom-full mb-3 right-0 w-52 bg-[#28292a] border border-white/10 rounded-2xl p-1.5 shadow-2xl z-50 text-xs space-y-1 animate-fadeIn">
+            <div className="absolute bottom-full mb-3 right-0 w-60 bg-[#28292a] border border-white/10 rounded-2xl p-1.5 shadow-2xl z-50 text-xs space-y-1 animate-fadeIn">
+              {/* Host Breakout Rooms Action */}
+              {isHost && onOpenBreakoutRooms && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenBreakoutRooms();
+                    setMoreOpen(false);
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                >
+                  <Grid className="w-4 h-4 text-purple-400" />
+                  <span>Breakout rooms</span>
+                </button>
+              )}
+
+              {/* Recording Controls */}
+              {onStartRecording && onStopRecording && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isRecording) {
+                      onStopRecording();
+                    } else {
+                      onStartRecording();
+                    }
+                    setMoreOpen(false);
+                  }}
+                  className={`w-full text-left p-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 transition cursor-pointer ${
+                    isRecording ? 'text-rose-400 hover:text-rose-300 font-semibold' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <StopCircle className="w-4 h-4 text-rose-500 animate-pulse" />
+                      <span>Stop recording ({Math.floor(recordingDuration / 60)}:{String(recordingDuration % 60).padStart(2, '0')})</span>
+                    </>
+                  ) : (
+                    <>
+                      <Circle className="w-4 h-4 text-rose-400 fill-rose-400/30" />
+                      <span>Record meeting</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {/* Transcripts Drawer */}
+              {onToggleTranscript && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleTranscript();
+                    setMoreOpen(false);
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 text-sky-400" />
+                  <span>Meeting transcript & AI summary</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenSoundSettings?.();
+                  setMoreOpen(false);
+                }}
+                className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2.5 transition cursor-pointer"
+              >
+                <Sliders className="w-4 h-4 text-indigo-400" />
+                <span>Meeting sound settings</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   onCopyLink();
                   setMoreOpen(false);
                 }}
-                className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2 transition cursor-pointer"
+                className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2.5 transition cursor-pointer"
               >
                 {copiedLink ? (
                   <>

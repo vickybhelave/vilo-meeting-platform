@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { getSocket, connectSocket } from '../services/socket.js';
 import { meetingService } from '../services/meetingService.js';
 import { rtcConfiguration } from '../utils/webrtcConfig.js';
+import soundService from '../services/soundService.js';
 
 export const useWebRTC = () => {
   const [localStream, setLocalStream] = useState(null);
@@ -32,8 +33,48 @@ export const useWebRTC = () => {
   const [removedFromMeeting, setRemovedFromMeeting] = useState(false);
   const [meetingEndedByHost, setMeetingEndedByHost] = useState(false);
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState(null);
+  const [activityToasts, setActivityToasts] = useState([]);
+
+  // Phase 2: Waiting Room Runtime & Host Transfer
+  const [waitingRoomEnabled, setWaitingRoomEnabled] = useState(false);
+
+  // Phase 3: WebRTC Connection Quality
+  const [networkQuality, setNetworkQuality] = useState({ status: 'good', rtt: 42, packetLoss: 0, jitter: 4 });
+  const [remoteQualityMap, setRemoteQualityMap] = useState(new Map());
+
+  // Phase 5: Broadcasted Meeting Recording
+  const [isMeetingRecorded, setIsMeetingRecorded] = useState(false);
+  const [recordingStartedBy, setRecordingStartedBy] = useState(null);
+
+  // Phase 6: Live Captions / Subtitles
+  const [liveCaptions, setLiveCaptions] = useState([]);
+
+  // Phase 8: Breakout Rooms
+  const [breakoutRooms, setBreakoutRooms] = useState([]);
+  const [activeBreakoutId, setActiveBreakoutId] = useState(null);
+  const [activeBreakoutName, setActiveBreakoutName] = useState('');
+  const [breakoutAssignments, setBreakoutAssignments] = useState({});
+  const [breakoutAnnouncement, setBreakoutAnnouncement] = useState(null);
+  const [breakoutOpenStatus, setBreakoutOpenStatus] = useState(false);
 
   // References to preserve state across renders
+  const remoteParticipantsRef = useRef(new Map());
+  useEffect(() => {
+    remoteParticipantsRef.current = remoteParticipants;
+  }, [remoteParticipants]);
+
+  const addActivityToast = useCallback((toast) => {
+    setActivityToasts((prev) => {
+      if (prev.some((t) => t.id === toast.id)) return prev;
+      const next = [...prev, toast];
+      if (next.length > 5) next.shift();
+      return next;
+    });
+  }, []);
+
+  const dismissActivityToast = useCallback((toastId) => {
+    setActivityToasts((prev) => prev.filter((t) => t.id !== toastId));
+  }, []);
   const localStreamRef = useRef(null);
   const screenStreamRef = useRef(null);
   const peersRef = useRef(new Map()); // socketId => RTCPeerConnection
@@ -663,7 +704,23 @@ export const useWebRTC = () => {
     });
 
     // 6. Another user joined room
-    socket.on('user-joined', ({ socketId, user }) => {
+    const handleParticipantJoined = ({ socketId, user, eventId, participantName }) => {
+      if (socket.id === socketId) return;
+
+      const pName = participantName || user?.name || 'A participant';
+      const evtId = eventId || `join_${socketId}_${Date.now()}`;
+
+      // Play short, soft, professional connection chime
+      soundService.playJoinSound(evtId);
+
+      // Show participant's display name in activity notification toast
+      addActivityToast({
+        id: evtId,
+        type: 'join',
+        message: `${pName} joined the meeting`,
+        timestamp: Date.now(),
+      });
+
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
         next.set(socketId, {
@@ -675,7 +732,10 @@ export const useWebRTC = () => {
         });
         return next;
       });
-    });
+    };
+
+    socket.on('user-joined', handleParticipantJoined);
+    socket.on('participant:joined', handleParticipantJoined);
 
     // 7. WebRTC Offer & Answer & ICE
     socket.on('webrtc-offer', async ({ from, offer }) => {
@@ -774,11 +834,29 @@ export const useWebRTC = () => {
     });
 
     // 9. Raise Hand
-    socket.on('user-raise-hand', ({ socketId, isHandRaised: raised, userName, handRaisedAt, loweredByHost }) => {
-      if (socket.id === socketId && loweredByHost) {
+    const handleHandEvent = ({ socketId, isHandRaised: raised, userName, participantName, handRaisedAt, loweredByHost, eventId }) => {
+      const isSelf = socket.id === socketId;
+      if (isSelf && loweredByHost) {
         setIsHandRaised(false);
         setLocalHandRaisedAt(null);
       }
+
+      const pName = userName || participantName || 'A participant';
+      const evtId = eventId || `hand_${socketId}_${raised ? 'raised' : 'lowered'}_${Date.now()}`;
+
+      if (raised && !isSelf) {
+        // Play distinct, subtle hand raise chime for other participants
+        soundService.playHandRaiseSound(evtId);
+
+        // Show activity notification toast
+        addActivityToast({
+          id: evtId,
+          type: 'hand',
+          message: `${pName} raised their hand`,
+          timestamp: Date.now(),
+        });
+      }
+
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
         const participant = next.get(socketId);
@@ -794,7 +872,11 @@ export const useWebRTC = () => {
         }
         return next;
       });
-    });
+    };
+
+    socket.on('user-raise-hand', handleHandEvent);
+    socket.on('hand:raised', (data) => handleHandEvent({ ...data, isHandRaised: true }));
+    socket.on('hand:lowered', (data) => handleHandEvent({ ...data, isHandRaised: false }));
 
     // 10. Reactions
     socket.on('receive-reaction', ({ reaction, userName, id, socketId }) => {
@@ -901,10 +983,29 @@ export const useWebRTC = () => {
     });
 
     // 13. Participant Left
-    socket.on('user-left', ({ socketId }) => {
+    const handleParticipantLeft = ({ socketId, eventId, participantName, user }) => {
+      if (socket.id === socketId) return;
+
+      const existing = remoteParticipantsRef.current.get(socketId);
+      const pName = participantName || user?.name || existing?.user?.name || 'A participant';
+      const evtId = eventId || `leave_${socketId}_${Date.now()}`;
+
+      // Play soft, subtle departure tone
+      soundService.playLeaveSound(evtId);
+
+      // Show activity notification toast
+      addActivityToast({
+        id: evtId,
+        type: 'leave',
+        message: `${pName} left the meeting`,
+        timestamp: Date.now(),
+      });
+
       if (peersRef.current.has(socketId)) {
         const pc = peersRef.current.get(socketId);
-        pc.close();
+        try {
+          pc.close();
+        } catch (e) {}
         peersRef.current.delete(socketId);
       }
       candidateQueuesRef.current.delete(socketId);
@@ -913,6 +1014,112 @@ export const useWebRTC = () => {
         next.delete(socketId);
         return next;
       });
+    };
+
+    socket.on('user-left', handleParticipantLeft);
+    socket.on('participant:left', handleParticipantLeft);
+
+    // Network Quality updates from peers
+    socket.on('network-quality-update', ({ socketId, quality }) => {
+      setRemoteQualityMap((prev) => new Map(prev).set(socketId, quality));
+    });
+
+    // Waiting Room runtime changes
+    socket.on('waiting-room-changed', ({ enabled }) => {
+      setWaitingRoomEnabled(enabled);
+    });
+
+    // Host transfer
+    socket.on('host-transferred', ({ newHostName, newHostSocketId }) => {
+      addActivityToast({
+        id: 'host_transfer_' + Date.now(),
+        type: 'info',
+        message: `${newHostName} is now the meeting host`,
+        timestamp: Date.now(),
+      });
+      if (socket.id === newHostSocketId) {
+        setRole('HOST');
+      }
+    });
+
+    // Recording Broadcast
+    socket.on('recording:started', ({ startedBy }) => {
+      setIsMeetingRecorded(true);
+      setRecordingStartedBy(startedBy);
+      addActivityToast({
+        id: 'rec_started',
+        type: 'recording',
+        message: `${startedBy} started recording this meeting`,
+        timestamp: Date.now(),
+      });
+    });
+
+    socket.on('recording:stopped', () => {
+      setIsMeetingRecorded(false);
+      setRecordingStartedBy(null);
+      addActivityToast({
+        id: 'rec_stopped',
+        type: 'recording',
+        message: 'Meeting recording has stopped',
+        timestamp: Date.now(),
+      });
+    });
+
+    // Live Captions Stream
+    socket.on('caption:stream', (caption) => {
+      setLiveCaptions((prev) => {
+        const next = [...prev, caption];
+        if (next.length > 5) next.shift();
+        return next;
+      });
+    });
+
+    // Breakout Rooms Events
+    socket.on('breakout:rooms-created', ({ rooms }) => {
+      setBreakoutRooms(rooms || []);
+    });
+
+    socket.on('breakout:assignments-updated', ({ assignments }) => {
+      setBreakoutAssignments(assignments || {});
+    });
+
+    socket.on('breakout:rooms-opened', (data) => {
+      setBreakoutOpenStatus(true);
+      setBreakoutRooms(data.rooms || []);
+      setBreakoutAssignments(data.assignments || {});
+      addActivityToast({
+        id: 'breakout_opened',
+        type: 'info',
+        message: 'Breakout rooms are now open. You can join your assigned room.',
+        timestamp: Date.now(),
+      });
+    });
+
+    socket.on('breakout:joined-success', ({ breakoutId, roomName }) => {
+      setActiveBreakoutId(breakoutId);
+      setActiveBreakoutName(roomName);
+    });
+
+    socket.on('breakout:returned-to-main', () => {
+      setActiveBreakoutId(null);
+      setActiveBreakoutName('');
+    });
+
+    socket.on('breakout:rooms-closed', ({ message }) => {
+      setBreakoutOpenStatus(false);
+      setActiveBreakoutId(null);
+      setActiveBreakoutName('');
+      addActivityToast({
+        id: 'breakout_closed',
+        type: 'info',
+        message: message || 'Breakout rooms have ended. Everyone is back in the main meeting.',
+        timestamp: Date.now(),
+      });
+    });
+
+    socket.on('breakout:announcement', ({ message, sender }) => {
+      setBreakoutAnnouncement({ message, sender, timestamp: Date.now() });
+      setTimeout(() => setBreakoutAnnouncement(null), 8000);
     });
 
     // Emit join-room
@@ -1163,6 +1370,91 @@ export const useWebRTC = () => {
     toggleScreenSharePermission,
     endMeetingForAll,
     lowerParticipantHand,
+    activityToasts,
+    dismissActivityToast,
+    addActivityToast,
+    // Phase 2: Host controls
+    waitingRoomEnabled,
+    toggleWaitingRoom: (enabled) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('toggle-waiting-room', { meetingId: activeMeetingId, enabled });
+      }
+    },
+    transferHost: (targetSocketId, targetUserId) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('transfer-host', { meetingId: activeMeetingId, targetSocketId, targetUserId });
+      }
+    },
+    // Phase 3: Network Quality
+    networkQuality,
+    remoteQualityMap,
+    // Phase 5: Recording Broadcast
+    isMeetingRecorded,
+    recordingStartedBy,
+    startMeetingRecordingBroadcast: (name) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('recording:start', { meetingId: activeMeetingId });
+      }
+    },
+    stopMeetingRecordingBroadcast: () => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('recording:stop', { meetingId: activeMeetingId });
+      }
+    },
+    // Phase 6: Live Captions
+    liveCaptions,
+    sendLiveCaption: (text, language) => {
+      if (socketRef.current && activeMeetingId && text?.trim()) {
+        socketRef.current.emit('caption:send', {
+          meetingId: activeMeetingId,
+          text: text.trim(),
+          language: language || 'en-US',
+          speakerName: currentUserRef.current?.name || 'Participant',
+        });
+      }
+    },
+    // Phase 8: Breakout Rooms
+    breakoutRooms,
+    activeBreakoutId,
+    activeBreakoutName,
+    breakoutAssignments,
+    breakoutAnnouncement,
+    breakoutOpenStatus,
+    createBreakoutRooms: (rooms) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:create-rooms', { meetingId: activeMeetingId, rooms });
+      }
+    },
+    assignBreakoutParticipants: (assignments) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:assign-participants', { meetingId: activeMeetingId, assignments });
+      }
+    },
+    openAllBreakoutRooms: (durationMinutes) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:open-all', { meetingId: activeMeetingId, durationMinutes });
+      }
+    },
+    joinBreakoutRoom: (breakoutId) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:join-room', { meetingId: activeMeetingId, breakoutId });
+      }
+    },
+    leaveBreakoutRoom: () => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:leave-room', { meetingId: activeMeetingId, breakoutId: activeBreakoutId });
+      }
+    },
+    closeAllBreakoutRooms: () => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:close-all', { meetingId: activeMeetingId });
+      }
+    },
+    broadcastBreakoutAnnouncement: (message) => {
+      if (socketRef.current && activeMeetingId) {
+        socketRef.current.emit('breakout:broadcast-message', { meetingId: activeMeetingId, message });
+      }
+    },
     socket: socketRef.current,
   };
 };

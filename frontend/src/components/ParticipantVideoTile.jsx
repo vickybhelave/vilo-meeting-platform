@@ -1,5 +1,5 @@
 import React, { useRef, useEffect } from 'react';
-import { Mic, MicOff, Crown, ShieldCheck, Hand, Monitor, Pin } from 'lucide-react';
+import { Mic, MicOff, Crown, ShieldCheck, Hand, Monitor, Pin, Wifi, WifiOff } from 'lucide-react';
 import UserAvatar from './UserAvatar.jsx';
 
 // Dynamic, distinct, crystal-clear color palettes for each user
@@ -83,6 +83,7 @@ export const ParticipantVideoTile = ({
   isScreenSharing = false,
   isHandRaised = false,
   handRaisedOrder = null,
+  networkQuality = null,
   isPinned = false,
   isPip = false,
   onPin,
@@ -166,8 +167,27 @@ export const ParticipantVideoTile = ({
         )}
       </div>
 
-      {/* Top Right Microphone Badge (Google Meet blue circle for muted) */}
-      <div className="absolute top-3 right-3 z-10 pointer-events-none">
+      {/* Top Right Badges: Network Quality & Microphone Status */}
+      <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5 pointer-events-none">
+        {networkQuality && (
+          <div
+            className={`w-7 h-7 rounded-full backdrop-blur-md flex items-center justify-center text-xs shadow-md border ${
+              networkQuality.status === 'poor'
+                ? 'bg-rose-950/80 text-rose-400 border-rose-800'
+                : networkQuality.status === 'unstable'
+                ? 'bg-amber-950/80 text-amber-400 border-amber-800'
+                : 'bg-black/40 text-emerald-400 border-white/10'
+            }`}
+            title={`Connection: ${networkQuality.status} (${networkQuality.rtt || 40}ms)`}
+          >
+            {networkQuality.status === 'poor' ? (
+              <WifiOff className="w-3.5 h-3.5" />
+            ) : (
+              <Wifi className="w-3.5 h-3.5" />
+            )}
+          </div>
+        )}
+
         {isAudioMuted && (
           <div
             className="w-7 h-7 rounded-full bg-[#1b72e8] flex items-center justify-center text-white shadow-md"

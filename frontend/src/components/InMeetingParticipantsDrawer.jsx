@@ -19,6 +19,7 @@ import {
   UserCheck,
   Share2,
   PhoneOff,
+  Grid,
 } from 'lucide-react';
 import UserAvatar from './UserAvatar.jsx';
 
@@ -31,6 +32,7 @@ export const InMeetingParticipantsDrawer = ({
   waitingParticipants = [],
   isMeetingLocked = false,
   screenShareAllowed = true,
+  waitingRoomEnabled = false,
   isLocalAudioMuted,
   isLocalVideoMuted,
   isLocalHandRaised,
@@ -45,6 +47,9 @@ export const InMeetingParticipantsDrawer = ({
   onRemoveCoHost,
   onLockMeeting,
   onToggleScreenSharePermission,
+  onToggleWaitingRoom,
+  onOpenBreakoutRooms,
+  onTransferHost,
   onEndMeetingForAll,
   onLowerHand,
 }) => {
@@ -120,11 +125,39 @@ export const InMeetingParticipantsDrawer = ({
                 </button>
               )}
 
+              {/* Waiting Room Toggle (Host only) */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleWaitingRoom?.(!waitingRoomEnabled)}
+                  className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                    waitingRoomEnabled
+                      ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-600/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{waitingRoomEnabled ? 'Wait Room: ON' : 'Wait Room: OFF'}</span>
+                </button>
+              )}
+
+              {/* Breakout Rooms Button (Host only) */}
+              {isHost && onOpenBreakoutRooms && (
+                <button
+                  type="button"
+                  onClick={onOpenBreakoutRooms}
+                  className="p-2 rounded-xl text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-600/40 flex items-center gap-2 transition cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Breakout Rooms</span>
+                </button>
+              )}
+
               {/* Mute All */}
               <button
                 type="button"
                 onClick={onMuteAll}
-                className="p-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 transition cursor-pointer col-span-2 sm:col-span-1"
+                className="p-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 transition cursor-pointer"
               >
                 <MicOff className="w-3.5 h-3.5 text-rose-400" />
                 <span>Mute All</span>
@@ -386,6 +419,21 @@ export const InMeetingParticipantsDrawer = ({
                             >
                               <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
                               <span>Make Co-Host</span>
+                            </button>
+                          )}
+
+                          {/* Transfer Host (HOST ONLY) */}
+                          {isHost && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTransferHost?.(p.socketId, u.userId);
+                                setActiveMenuSocketId(null);
+                              }}
+                              className="w-full text-left p-2 rounded-xl hover:bg-slate-800 text-amber-300 hover:text-white flex items-center gap-2 cursor-pointer"
+                            >
+                              <Crown className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Make Host</span>
                             </button>
                           )}
 

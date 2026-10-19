@@ -77,7 +77,7 @@ export const generateIcsContent = ({
   const nowICS = formatDateToICS(new Date());
   const startICS = formatDateToICS(startDateTime);
   const endICS = formatDateToICS(endDateTime);
-  const uid = `${meetingId}-${Date.now()}@meetflow.app`;
+  const uid = `${meetingId}-${Date.now()}@vilo.app`;
 
   const cleanDesc = (description || 'Online Video Meeting').replace(/\r?\n/g, '\\n');
   const cleanTitle = (title || 'Scheduled Meeting').replace(/\r?\n/g, ' ');
@@ -85,7 +85,7 @@ export const generateIcsContent = ({
   return [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//MeetFlow//Meeting Scheduler//EN',
+    'PRODID:-//Vilo//Meeting Scheduler//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:REQUEST',
     'BEGIN:VEVENT',

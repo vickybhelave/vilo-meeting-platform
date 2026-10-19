@@ -220,13 +220,14 @@ export const InMeetingChatDrawer = ({
       </div>
 
       {/* Google Meet Pill Message Input Box */}
-      <form onSubmit={handleSubmit} className="p-4 bg-[#1e1f20]">
+      <form onSubmit={handleSubmit} className="p-4 bg-[#1e1f20] space-y-1">
         <div className="relative flex items-center bg-[#28292a] hover:bg-[#303134] focus-within:bg-[#303134] rounded-full px-4 py-2.5 transition border border-transparent focus-within:border-slate-600">
           <input
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder="Send a message"
+            maxLength={2000}
             className="w-full bg-transparent text-white text-xs placeholder:text-slate-400 focus:outline-none pr-8"
           />
           <button
@@ -238,6 +239,11 @@ export const InMeetingChatDrawer = ({
             <Send className="w-4 h-4" />
           </button>
         </div>
+        {text.length > 1800 && (
+          <div className="text-[10px] text-right text-slate-400 pr-3">
+            {text.length}/2000 characters
+          </div>
+        )}
       </form>
     </aside>
   );
