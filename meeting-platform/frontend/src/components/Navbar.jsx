@@ -16,6 +16,7 @@ import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
 import StatusBadge from './StatusBadge.jsx';
 import NotificationsDropdown from './NotificationsDropdown.jsx';
+import { ViloBrand } from './ViloLogo.jsx';
 
 export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpenJoin }) => {
   const { user, logout, updateStatus } = useAuth();
@@ -53,18 +54,11 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
         <div className="flex items-center justify-between h-16">
           {/* Brand Logo */}
           <div className="flex items-center gap-6">
-            <Link to="/dashboard" className="flex items-center gap-2.5 group">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-violet-500 text-white flex items-center justify-center shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform">
-                <Video className="w-5 h-5" />
-              </div>
-              <div className="flex flex-col">
-                <span className="font-extrabold text-lg tracking-tight bg-gradient-to-r from-slate-900 to-indigo-900 dark:from-white dark:to-indigo-200 bg-clip-text text-transparent">
-                  MeetFlow
-                </span>
-                <span className="text-[10px] uppercase font-bold tracking-widest text-indigo-600 dark:text-indigo-400 -mt-1">
-                  Enterprise
-                </span>
-              </div>
+            <Link to="/dashboard" className="flex items-center gap-2.5 group" title="Vilo">
+              <ViloBrand
+                logoClassName="w-9 h-9 group-hover:scale-105 transition-transform drop-shadow-sm"
+                textClassName="font-extrabold text-xl tracking-tight text-slate-900 dark:text-white"
+              />
             </Link>
           </div>
 
