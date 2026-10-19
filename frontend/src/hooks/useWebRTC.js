@@ -1,0 +1,1170 @@
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { getSocket, connectSocket } from '../services/socket.js';
+import { meetingService } from '../services/meetingService.js';
+import { rtcConfiguration } from '../utils/webrtcConfig.js';
+
+export const useWebRTC = () => {
+  const [localStream, setLocalStream] = useState(null);
+  const [screenStream, setScreenStream] = useState(null);
+  const [remoteParticipants, setRemoteParticipants] = useState(new Map());
+  const [isAudioMuted, setIsAudioMuted] = useState(false);
+  const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'connected' | 'reconnecting' | 'failed'
+  const [permissionError, setPermissionError] = useState(null);
+  const [activeMeetingId, setActiveMeetingId] = useState(null);
+
+  // Advanced Roles, Waiting Room & Meeting Controls state
+  const [role, setRole] = useState('PARTICIPANT'); // 'HOST' | 'CO_HOST' | 'PARTICIPANT'
+  const [inWaitingRoom, setInWaitingRoom] = useState(false);
+  const [waitingRoomMessage, setWaitingRoomMessage] = useState('');
+  const [waitingParticipants, setWaitingParticipants] = useState([]);
+  const [isMeetingLocked, setIsMeetingLocked] = useState(false);
+  const [meetingLockedError, setMeetingLockedError] = useState(null);
+  const [screenShareAllowed, setScreenShareAllowed] = useState(true);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [floatingReactions, setFloatingReactions] = useState([]);
+  const [participantReactions, setParticipantReactions] = useState(new Map());
+  const [isHandRaised, setIsHandRaised] = useState(false);
+  const [localHandRaisedAt, setLocalHandRaisedAt] = useState(null);
+  const [handRaisedAlert, setHandRaisedAlert] = useState(null); // { socketId, userName, timestamp }
+  const [moderationNotice, setModerationNotice] = useState(null);
+  const [removedFromMeeting, setRemovedFromMeeting] = useState(false);
+  const [meetingEndedByHost, setMeetingEndedByHost] = useState(false);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState(null);
+
+  // References to preserve state across renders
+  const localStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const peersRef = useRef(new Map()); // socketId => RTCPeerConnection
+  const socketRef = useRef(null);
+  const candidateQueuesRef = useRef(new Map()); // socketId => candidate[]
+  const currentUserRef = useRef(null);
+  const isScreenSharingRef = useRef(false);
+  const activeMeetingIdRef = useRef(null);
+  const sessionIdRef = useRef(null);
+  const heartbeatTimerRef = useRef(null);
+
+  /**
+   * Request browser camera and microphone permissions and get real local stream
+   */
+  /**
+   * Request browser camera and microphone permissions and get real local stream
+   */
+  const startLocalMedia = useCallback(async ({ video = true, audio = true } = {}) => {
+    try {
+      setPermissionError(null);
+
+      // Stop any existing tracks before acquiring new ones
+      if (localStreamRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: video
+            ? {
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                facingMode: 'user',
+              }
+            : false,
+          audio: audio
+            ? {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              }
+            : false,
+        });
+      } catch (initialErr) {
+        console.warn('[WebRTC] Full media access failed, trying audio/video fallback:', initialErr.message);
+        // Fallback: try audio only if video failed
+        if (video && audio) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+              video: false,
+            });
+            setIsVideoMuted(true);
+          } catch (audioErr) {
+            // Try video only
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+                audio: false,
+              });
+              setIsAudioMuted(true);
+            } catch (bothErr) {
+              stream = new MediaStream();
+              setIsAudioMuted(true);
+              setIsVideoMuted(true);
+            }
+          }
+        } else {
+          stream = new MediaStream();
+          setIsAudioMuted(true);
+          setIsVideoMuted(true);
+        }
+      }
+
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+
+      // Sync new tracks to all existing peer connections
+      if (peersRef.current.size > 0) {
+        peersRef.current.forEach((pc) => {
+          stream.getTracks().forEach((track) => {
+            const senders = pc.getSenders();
+            const existingSender = senders.find((s) => s.track && s.track.kind === track.kind);
+            if (existingSender) {
+              existingSender.replaceTrack(track);
+            } else {
+              pc.addTrack(track, stream);
+            }
+          });
+        });
+      }
+
+      // Verify track states
+      const audioTrack = stream.getAudioTracks()[0];
+      const videoTrack = stream.getVideoTracks()[0];
+
+      setIsAudioMuted(audioTrack ? !audioTrack.enabled : true);
+      setIsVideoMuted(videoTrack ? !videoTrack.enabled : true);
+
+      return stream;
+    } catch (err) {
+      console.error('[WebRTC] getUserMedia error:', err);
+      let errMsg = 'Failed to access camera and microphone.';
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        errMsg = 'Permission denied. Please grant camera and microphone access in browser settings.';
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        errMsg = 'No camera or microphone device found on this system.';
+      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        errMsg = 'Camera or microphone is already in use by another application.';
+      }
+      setPermissionError(errMsg);
+      // Fallback empty stream
+      const emptyStream = new MediaStream();
+      localStreamRef.current = emptyStream;
+      setLocalStream(emptyStream);
+      setIsAudioMuted(true);
+      setIsVideoMuted(true);
+      return emptyStream;
+    }
+  }, []);
+
+  /**
+   * Stop local media tracks
+   */
+  const stopLocalMedia = useCallback(() => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+      setLocalStream(null);
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+      setIsScreenSharing(false);
+      isScreenSharingRef.current = false;
+      setScreenStream(null);
+    }
+  }, []);
+
+  /**
+   * Toggle local microphone (mute/unmute) with hardware track acquisition if missing
+   */
+  const toggleAudio = useCallback(async () => {
+    try {
+      let stream = localStreamRef.current;
+      let audioTrack = stream ? stream.getAudioTracks()[0] : null;
+
+      if (!audioTrack || audioTrack.readyState === 'ended') {
+        // Microphone track not acquired yet - prompt user and attach track
+        const newStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const newTrack = newStream.getAudioTracks()[0];
+        if (!newTrack) return;
+
+        if (!stream) {
+          stream = new MediaStream([newTrack]);
+          localStreamRef.current = stream;
+        } else {
+          if (audioTrack) stream.removeTrack(audioTrack);
+          stream.addTrack(newTrack);
+        }
+
+        audioTrack = newTrack;
+
+        peersRef.current.forEach((pc) => {
+          const senders = pc.getSenders();
+          const audioSender = senders.find((s) => s.track && s.track.kind === 'audio');
+          if (audioSender) {
+            audioSender.replaceTrack(newTrack);
+          } else {
+            pc.addTrack(newTrack, stream);
+          }
+        });
+
+        const updatedStream = new MediaStream(stream.getTracks());
+        localStreamRef.current = updatedStream;
+        setLocalStream(updatedStream);
+        setIsAudioMuted(false);
+
+        if (socketRef.current && socketRef.current.connected) {
+          socketRef.current.emit('toggle-audio', {
+            meetingId: activeMeetingIdRef.current || activeMeetingId,
+            audioEnabled: true,
+          });
+        }
+        return;
+      }
+
+      const newEnabled = !audioTrack.enabled;
+      audioTrack.enabled = newEnabled;
+      setIsAudioMuted(!newEnabled);
+
+      const updatedStream = new MediaStream(stream.getTracks());
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('toggle-audio', {
+          meetingId: activeMeetingIdRef.current || activeMeetingId,
+          audioEnabled: newEnabled,
+        });
+      }
+    } catch (err) {
+      console.error('[WebRTC] toggleAudio error:', err);
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Force Mute local microphone (invoked when host mutes this participant)
+   */
+  const forceMuteAudio = useCallback(() => {
+    if (!localStreamRef.current) return;
+    const audioTrack = localStreamRef.current.getAudioTracks()[0];
+    if (audioTrack && audioTrack.enabled) {
+      audioTrack.enabled = false;
+      setIsAudioMuted(true);
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('toggle-audio', {
+          meetingId: activeMeetingIdRef.current || activeMeetingId,
+          audioEnabled: false,
+        });
+      }
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Toggle local camera (on/off) with hardware track acquisition if missing
+   */
+  const toggleVideo = useCallback(async () => {
+    try {
+      let stream = localStreamRef.current;
+      let videoTrack = stream ? stream.getVideoTracks()[0] : null;
+
+      if (!videoTrack || videoTrack.readyState === 'ended') {
+        // Camera track not acquired yet - prompt user and attach track
+        const newStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        });
+        const newTrack = newStream.getVideoTracks()[0];
+        if (!newTrack) return;
+
+        if (!stream) {
+          stream = new MediaStream([newTrack]);
+          localStreamRef.current = stream;
+        } else {
+          if (videoTrack) stream.removeTrack(videoTrack);
+          stream.addTrack(newTrack);
+        }
+
+        videoTrack = newTrack;
+
+        peersRef.current.forEach((pc) => {
+          const senders = pc.getSenders();
+          const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+          if (videoSender) {
+            videoSender.replaceTrack(newTrack);
+          } else {
+            pc.addTrack(newTrack, stream);
+          }
+        });
+
+        const updatedStream = new MediaStream(stream.getTracks());
+        localStreamRef.current = updatedStream;
+        setLocalStream(updatedStream);
+        setIsVideoMuted(false);
+
+        if (socketRef.current && socketRef.current.connected) {
+          socketRef.current.emit('toggle-video', {
+            meetingId: activeMeetingIdRef.current || activeMeetingId,
+            videoEnabled: true,
+          });
+        }
+        return;
+      }
+
+      const newEnabled = !videoTrack.enabled;
+      videoTrack.enabled = newEnabled;
+      setIsVideoMuted(!newEnabled);
+
+      const updatedStream = new MediaStream(stream.getTracks());
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('toggle-video', {
+          meetingId: activeMeetingIdRef.current || activeMeetingId,
+          videoEnabled: newEnabled,
+        });
+      }
+    } catch (err) {
+      console.error('[WebRTC] toggleVideo error:', err);
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Helper: Create Peer Connection for a specific remote socket
+   */
+  const createPeerConnection = useCallback((remoteSocketId, remoteUser) => {
+    if (peersRef.current.has(remoteSocketId)) {
+      return peersRef.current.get(remoteSocketId);
+    }
+
+    const pc = new RTCPeerConnection(rtcConfiguration);
+    peersRef.current.set(remoteSocketId, pc);
+
+    // Add local media tracks to peer connection
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current);
+      });
+    }
+
+    // ICE Candidate handler
+    pc.onicecandidate = (event) => {
+      if (event.candidate && socketRef.current) {
+        socketRef.current.emit('webrtc-ice-candidate', {
+          to: remoteSocketId,
+          candidate: event.candidate,
+        });
+      }
+    };
+
+    // Remote Track handler
+    pc.ontrack = (event) => {
+      let remoteStream = event.streams && event.streams[0];
+      if (!remoteStream) {
+        remoteStream = new MediaStream([event.track]);
+      }
+
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const existing = next.get(remoteSocketId) || {
+          socketId: remoteSocketId,
+          user: remoteUser || {},
+          audioEnabled: true,
+          videoEnabled: true,
+          isScreenSharing: false,
+        };
+
+        if (existing.stream && existing.stream !== remoteStream) {
+          if (!existing.stream.getTracks().some((t) => t.id === event.track.id)) {
+            existing.stream.addTrack(event.track);
+          }
+          remoteStream = existing.stream;
+        }
+
+        next.set(remoteSocketId, {
+          ...existing,
+          stream: remoteStream,
+          user: remoteUser || existing.user,
+        });
+        return next;
+      });
+    };
+
+    // Connection state monitor
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        setConnectionStatus('connected');
+      } else if (pc.connectionState === 'connecting') {
+        setConnectionStatus('connecting');
+      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'reconnecting') {
+        setConnectionStatus('reconnecting');
+      } else if (pc.connectionState === 'failed') {
+        setConnectionStatus('failed');
+      }
+    };
+
+    return pc;
+  }, []);
+
+  /**
+   * Start Screen Sharing using navigator.mediaDevices.getDisplayMedia
+   */
+  const startScreenShare = useCallback(async () => {
+    try {
+      if (isScreenSharingRef.current) return;
+      if (!screenShareAllowed && role !== 'host' && role !== 'co-host') {
+        alert('The host has disabled participant screen sharing for this meeting.');
+        return;
+      }
+
+      const screenStream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          cursor: 'always',
+        },
+        audio: false,
+      });
+
+      screenStreamRef.current = screenStream;
+      const screenTrack = screenStream.getVideoTracks()[0];
+
+      if (!screenTrack) return;
+
+      // Replace video track on all active peer connections
+      peersRef.current.forEach((pc) => {
+        const senders = pc.getSenders();
+        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+        if (videoSender) {
+          videoSender.replaceTrack(screenTrack);
+        }
+      });
+
+      setIsScreenSharing(true);
+      isScreenSharingRef.current = true;
+      setScreenStream(screenStream);
+
+      if (socketRef.current) {
+        socketRef.current.emit('toggle-screen-share', {
+          meetingId: activeMeetingId,
+          isScreenSharing: true,
+        });
+      }
+
+      // Handle user stopping screen share via browser native UI button
+      screenTrack.onended = () => {
+        stopScreenShare();
+      };
+    } catch (err) {
+      if (err.name !== 'NotAllowedError') {
+        console.error('[WebRTC] getDisplayMedia error:', err);
+      }
+    }
+  }, [screenShareAllowed, role, activeMeetingId]);
+
+  /**
+   * Stop Screen Sharing and revert back to camera stream
+   */
+  const stopScreenShare = useCallback(() => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+
+    // Revert video sender track back to camera track
+    const cameraVideoTrack = localStreamRef.current?.getVideoTracks()[0];
+    if (cameraVideoTrack) {
+      peersRef.current.forEach((pc) => {
+        const senders = pc.getSenders();
+        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+        if (videoSender) {
+          videoSender.replaceTrack(cameraVideoTrack);
+        }
+      });
+    }
+
+    setIsScreenSharing(false);
+    isScreenSharingRef.current = false;
+    setScreenStream(null);
+
+    if (socketRef.current) {
+      socketRef.current.emit('toggle-screen-share', {
+        meetingId: activeMeetingId,
+        isScreenSharing: false,
+      });
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Toggle Hand Raise
+   */
+  const toggleRaiseHand = useCallback(() => {
+    const nextState = !isHandRaised;
+    const now = nextState ? Date.now() : null;
+    setIsHandRaised(nextState);
+    setLocalHandRaisedAt(now);
+    if (socketRef.current) {
+      socketRef.current.emit('raise-hand', {
+        meetingId: activeMeetingId,
+        isHandRaised: nextState,
+      });
+    }
+  }, [isHandRaised, activeMeetingId]);
+
+  /**
+   * Lower all participants' raised hands
+   */
+  const lowerAllHands = useCallback(() => {
+    if (socketRef.current) {
+      socketRef.current.emit('lower-all-hands', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Send floating reaction
+   */
+  const sendReaction = useCallback((reaction) => {
+    if (socketRef.current) {
+      socketRef.current.emit('send-reaction', {
+        meetingId: activeMeetingId,
+        reaction,
+      });
+    }
+  }, [activeMeetingId]);
+
+  /**
+   * Send Chat message (public or private)
+   */
+  const sendChatMessage = useCallback(({ text, isPrivate = false, recipientSocketId = null, recipientUserId = null, recipientName = null }) => {
+    if (!socketRef.current || !text?.trim()) return;
+
+    socketRef.current.emit('send-chat-message', {
+      meetingId: activeMeetingId,
+      message: {
+        text: text.trim(),
+        isPrivate,
+        recipientSocketId,
+        recipientUserId,
+        recipientName,
+        senderName: currentUserRef.current?.name,
+        senderPhoto: currentUserRef.current?.profilePhoto,
+      },
+    });
+  }, [activeMeetingId]);
+
+  /**
+   * Join live meeting session: connects socket and hooks up WebRTC signaling
+   */
+  const joinMeetingRoom = useCallback(async (meetingId, userProfile) => {
+    activeMeetingIdRef.current = meetingId;
+    setActiveMeetingId(meetingId);
+    currentUserRef.current = userProfile;
+
+    const socket = connectSocket();
+    socketRef.current = socket;
+    setConnectionStatus('connecting');
+
+    socket.on('connect', () => {
+      setConnectionStatus('connected');
+    });
+
+    socket.on('disconnect', () => {
+      setConnectionStatus('reconnecting');
+    });
+
+    // 1. Waiting room notification
+    socket.on('waiting-room-status', ({ inWaitingRoom: waiting, message }) => {
+      setInWaitingRoom(Boolean(waiting));
+      setWaitingRoomMessage(message || 'Please wait, the host will admit you shortly.');
+      setConnectionStatus('connecting');
+    });
+
+    // 2. Waiting list update for Host & Co-Hosts
+    socket.on('waiting-list-update', ({ waitingParticipants: list }) => {
+      setWaitingParticipants(list || []);
+    });
+
+    // 3. Admitted to Meeting (from waiting room or direct join)
+    socket.on('admitted-to-meeting', async ({ role: authoritativeRole, isLocked, screenShareAllowed: ssAllowed, participants, sessionId, heartbeatIntervalMs }) => {
+      setInWaitingRoom(false);
+      setWaitingRoomMessage('');
+      setRole(authoritativeRole || 'attendee');
+      setIsMeetingLocked(Boolean(isLocked));
+      setScreenShareAllowed(ssAllowed !== false);
+      setConnectionStatus('connected');
+      setSessionExpiredMessage(null);
+
+      if (sessionId) {
+        sessionIdRef.current = sessionId;
+      }
+
+      // Start periodic heartbeat presence ping to backend
+      const intervalMs = heartbeatIntervalMs || 10000;
+      if (heartbeatTimerRef.current) {
+        clearInterval(heartbeatTimerRef.current);
+      }
+      heartbeatTimerRef.current = setInterval(() => {
+        if (socket.connected && activeMeetingIdRef.current) {
+          socket.emit('meeting-heartbeat', {
+            meetingId: activeMeetingIdRef.current,
+            sessionId: sessionIdRef.current,
+          });
+        }
+      }, intervalMs);
+
+      // Request chat history
+      socket.emit('get-chat-history', { meetingId });
+
+      // Connect with existing participants
+      for (const p of participants || []) {
+        const { socketId, user } = p;
+
+        setRemoteParticipants((prev) => {
+          const next = new Map(prev);
+          next.set(socketId, {
+            socketId,
+            user,
+            audioEnabled: user?.audioEnabled !== false,
+            videoEnabled: user?.videoEnabled !== false,
+            isScreenSharing: Boolean(user?.isScreenSharing),
+          });
+          return next;
+        });
+
+        // As newcomer, create offer for each existing participant
+        const pc = createPeerConnection(socketId, user);
+        try {
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+
+          socket.emit('webrtc-offer', {
+            to: socketId,
+            offer,
+          });
+        } catch (err) {
+          console.error(`[WebRTC] Error creating offer for ${socketId}:`, err);
+        }
+      }
+    });
+
+    // 4. Rejected from Meeting
+    socket.on('rejected-from-meeting', ({ message }) => {
+      alert(message || 'The host has declined your request to join.');
+      leaveMeeting();
+      window.location.href = '/dashboard';
+    });
+
+    // 5. Meeting Locked Error
+    socket.on('meeting-locked-error', ({ message }) => {
+      alert(message || 'This meeting is locked by the host.');
+      leaveMeeting();
+      window.location.href = '/dashboard';
+    });
+
+    // 6. Another user joined room
+    socket.on('user-joined', ({ socketId, user }) => {
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        next.set(socketId, {
+          socketId,
+          user,
+          audioEnabled: user?.audioEnabled !== false,
+          videoEnabled: user?.videoEnabled !== false,
+          isScreenSharing: false,
+        });
+        return next;
+      });
+    });
+
+    // 7. WebRTC Offer & Answer & ICE
+    socket.on('webrtc-offer', async ({ from, offer }) => {
+      const pc = createPeerConnection(from);
+
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+
+        if (candidateQueuesRef.current.has(from)) {
+          const queue = candidateQueuesRef.current.get(from);
+          for (const cand of queue) {
+            await pc.addIceCandidate(new RTCIceCandidate(cand));
+          }
+          candidateQueuesRef.current.delete(from);
+        }
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        socket.emit('webrtc-answer', {
+          to: from,
+          answer,
+        });
+      } catch (err) {
+        console.error('[WebRTC] Error handling offer:', err);
+      }
+    });
+
+    socket.on('webrtc-answer', async ({ from, answer }) => {
+      const pc = peersRef.current.get(from);
+      if (pc) {
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(answer));
+
+          if (candidateQueuesRef.current.has(from)) {
+            const queue = candidateQueuesRef.current.get(from);
+            for (const cand of queue) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            }
+            candidateQueuesRef.current.delete(from);
+          }
+        } catch (err) {
+          console.error('[WebRTC] Error setting remote answer:', err);
+        }
+      }
+    });
+
+    socket.on('webrtc-ice-candidate', async ({ from, candidate }) => {
+      const pc = peersRef.current.get(from);
+      if (pc && pc.remoteDescription && pc.remoteDescription.type) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (err) {
+          console.error('[WebRTC] Error adding ICE candidate:', err);
+        }
+      } else {
+        if (!candidateQueuesRef.current.has(from)) {
+          candidateQueuesRef.current.set(from, []);
+        }
+        candidateQueuesRef.current.get(from).push(candidate);
+      }
+    });
+
+    // 8. Media state updates
+    socket.on('user-toggle-audio', ({ socketId, audioEnabled }) => {
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const participant = next.get(socketId);
+        if (participant) {
+          next.set(socketId, { ...participant, audioEnabled });
+        }
+        return next;
+      });
+    });
+
+    socket.on('user-toggle-video', ({ socketId, videoEnabled }) => {
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const participant = next.get(socketId);
+        if (participant) {
+          next.set(socketId, { ...participant, videoEnabled });
+        }
+        return next;
+      });
+    });
+
+    socket.on('user-toggle-screen-share', ({ socketId, isScreenSharing }) => {
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const participant = next.get(socketId);
+        if (participant) {
+          next.set(socketId, { ...participant, isScreenSharing });
+        }
+        return next;
+      });
+    });
+
+    // 9. Raise Hand
+    socket.on('user-raise-hand', ({ socketId, isHandRaised: raised, userName, handRaisedAt, loweredByHost }) => {
+      if (socket.id === socketId && loweredByHost) {
+        setIsHandRaised(false);
+        setLocalHandRaisedAt(null);
+      }
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const participant = next.get(socketId);
+        if (participant) {
+          next.set(socketId, {
+            ...participant,
+            user: {
+              ...participant.user,
+              isHandRaised: raised,
+              handRaisedAt: raised ? (handRaisedAt || participant.user?.handRaisedAt || Date.now()) : null,
+            },
+          });
+        }
+        return next;
+      });
+    });
+
+    // 10. Reactions
+    socket.on('receive-reaction', ({ reaction, userName, id, socketId }) => {
+      setFloatingReactions((prev) => [...prev, { id, reaction, userName }]);
+      if (socketId) {
+        setParticipantReactions((prev) => {
+          const next = new Map(prev);
+          next.set(socketId, { reaction, id });
+          return next;
+        });
+      }
+      setTimeout(() => {
+        setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+        if (socketId) {
+          setParticipantReactions((prev) => {
+            const next = new Map(prev);
+            if (next.get(socketId)?.id === id) {
+              next.delete(socketId);
+            }
+            return next;
+          });
+        }
+      }, 3500);
+    });
+
+    // 10b. Host Hand Raised Notification
+    socket.on('host-hand-raised-notification', ({ socketId, userName }) => {
+      setHandRaisedAlert({ socketId, userName, timestamp: Date.now() });
+    });
+
+    // 11. Chat messages & history (Exclude system join/leave/hand-raise messages)
+    socket.on('receive-chat-message', (msg) => {
+      if (!msg || msg.type === 'system') return;
+      setChatMessages((prev) => [...prev, msg]);
+    });
+
+    socket.on('chat-history', ({ messages: history }) => {
+      const filtered = (history || []).filter((m) => m && m.type !== 'system');
+      setChatMessages(filtered);
+    });
+
+    // 12. Moderation Controls from Host & Session Expiration
+    socket.on('session-expired', ({ reason, message }) => {
+      console.warn('[WebRTC] Participant session expired:', reason, message);
+      if (heartbeatTimerRef.current) {
+        clearInterval(heartbeatTimerRef.current);
+        heartbeatTimerRef.current = null;
+      }
+      setSessionExpiredMessage(message || 'Your previous meeting session has ended.');
+      leaveMeeting();
+    });
+
+    socket.on('force-mute', () => {
+      forceMuteAudio();
+    });
+
+    socket.on('force-disconnect', ({ message }) => {
+      setModerationNotice(message || 'You were removed from the meeting by the host.');
+      setRemovedFromMeeting(true);
+      leaveMeeting();
+    });
+
+    socket.on('meeting-ended-by-host', () => {
+      setModerationNotice('The meeting has been ended for everyone by the host.');
+      setMeetingEndedByHost(true);
+      leaveMeeting();
+    });
+
+    socket.on('role-changed', ({ socketId, targetUserId, newRole }) => {
+      if (socket.id === socketId) {
+        setRole(newRole);
+      }
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        const participant = next.get(socketId);
+        if (participant) {
+          next.set(socketId, {
+            ...participant,
+            user: { ...participant.user, role: newRole },
+          });
+        }
+        return next;
+      });
+    });
+
+    socket.on('meeting-lock-changed', ({ isLocked }) => {
+      setIsMeetingLocked(isLocked);
+    });
+
+    socket.on('meeting-locked-error', ({ message }) => {
+      setMeetingLockedError(message || 'This meeting is locked by the host.');
+      setInWaitingRoom(false);
+    });
+
+    socket.on('screen-share-permission-changed', ({ allowed }) => {
+      setScreenShareAllowed(allowed);
+      if (!allowed && isScreenSharingRef.current && role !== 'HOST' && role !== 'CO_HOST' && role !== 'host' && role !== 'co-host') {
+        stopScreenShare();
+      }
+    });
+
+    socket.on('moderation-error', ({ message }) => {
+      setModerationNotice(message);
+    });
+
+    // 13. Participant Left
+    socket.on('user-left', ({ socketId }) => {
+      if (peersRef.current.has(socketId)) {
+        const pc = peersRef.current.get(socketId);
+        pc.close();
+        peersRef.current.delete(socketId);
+      }
+      candidateQueuesRef.current.delete(socketId);
+      setRemoteParticipants((prev) => {
+        const next = new Map(prev);
+        next.delete(socketId);
+        return next;
+      });
+    });
+
+    // Emit join-room
+    socket.emit('join-room', {
+      meetingId,
+      user: {
+        ...userProfile,
+        audioEnabled: !isAudioMuted,
+        videoEnabled: !isVideoMuted,
+      },
+    });
+  }, [createPeerConnection, isAudioMuted, isVideoMuted, forceMuteAudio, stopScreenShare]);
+
+  /**
+   * Leave Meeting and clean up all connections and media
+   */
+  const leaveMeeting = useCallback(() => {
+    if (heartbeatTimerRef.current) {
+      clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
+    }
+    sessionIdRef.current = null;
+
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('leave-room', { meetingId: activeMeetingId });
+      socketRef.current.removeAllListeners();
+    }
+
+    peersRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch (e) {
+        // Ignore
+      }
+    });
+    peersRef.current.clear();
+    candidateQueuesRef.current.clear();
+
+    stopLocalMedia();
+    setRemoteParticipants(new Map());
+    setActiveMeetingId(null);
+    setConnectionStatus('connecting');
+    setInWaitingRoom(false);
+  }, [activeMeetingId, stopLocalMedia]);
+
+  /**
+   * Host / Co-Host Moderation Action Triggers
+   */
+  const admitParticipant = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('admit-participant', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const rejectParticipant = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('reject-participant', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const admitAll = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('admit-all', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const muteParticipant = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('mute-participant', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const muteAll = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('mute-all-participants', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const removeParticipant = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('remove-participant', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const assignCoHost = useCallback((targetSocketId, targetUserId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('assign-co-host', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+        targetUserId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const removeCoHost = useCallback((targetSocketId, targetUserId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('remove-co-host', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+        targetUserId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const lockMeeting = useCallback((isLocked) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('lock-meeting', {
+        meetingId: activeMeetingId,
+        isLocked,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const toggleScreenSharePermission = useCallback((allowed) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('toggle-screen-share-permission', {
+        meetingId: activeMeetingId,
+        allowed,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const endMeetingForAll = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('end-meeting-for-all', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const lowerParticipantHand = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('lower-participant-hand', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const leaveMeetingRef = useRef(leaveMeeting);
+  useEffect(() => {
+    leaveMeetingRef.current = leaveMeeting;
+  }, [leaveMeeting]);
+
+  // System sleep / hibernation / tab freeze detector
+  // When laptop wakes up from sleep after 1 hour, clock delta > 25s triggers session validation
+  useEffect(() => {
+    let lastTime = Date.now();
+    const interval = setInterval(() => {
+      const now = Date.now();
+      const delta = now - lastTime;
+
+      if (delta > 25000 && activeMeetingIdRef.current) {
+        console.warn(`[WebRTC] System wake/resume detected (clock jump: ${Math.round(delta / 1000)}s). Validating session...`);
+        const mid = activeMeetingIdRef.current;
+        const sid = sessionIdRef.current;
+
+        meetingService.validateSessionStatus(mid, sid)
+          .then((res) => {
+            if (!res.active || res.sessionExpired) {
+              setSessionExpiredMessage(res.message || 'Your previous meeting session has ended.');
+              leaveMeetingRef.current?.();
+            }
+          })
+          .catch(() => {
+            setSessionExpiredMessage('Your previous meeting session has ended.');
+            leaveMeetingRef.current?.();
+          });
+      }
+      lastTime = now;
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      leaveMeetingRef.current?.();
+    };
+  }, []);
+
+  return {
+    localStream,
+    screenStream,
+    remoteParticipants,
+    isAudioMuted,
+    isVideoMuted,
+    isScreenSharing,
+    connectionStatus,
+    permissionError,
+    role,
+    inWaitingRoom,
+    waitingRoomMessage,
+    waitingParticipants,
+    isMeetingLocked,
+    screenShareAllowed,
+    chatMessages,
+    floatingReactions,
+    participantReactions,
+    isHandRaised,
+    localHandRaisedAt,
+    meetingLockedError,
+    handRaisedAlert,
+    dismissHandRaisedAlert: () => setHandRaisedAlert(null),
+    lowerAllHands,
+    moderationNotice,
+    clearModerationNotice: () => setModerationNotice(null),
+    removedFromMeeting,
+    meetingEndedByHost,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage: () => setSessionExpiredMessage(null),
+    startLocalMedia,
+    stopLocalMedia,
+    toggleAudio,
+    toggleVideo,
+    startScreenShare,
+    stopScreenShare,
+    toggleRaiseHand,
+    sendReaction,
+    sendChatMessage,
+    joinMeetingRoom,
+    leaveMeeting,
+    admitParticipant,
+    rejectParticipant,
+    admitAll,
+    muteParticipant,
+    muteAll,
+    removeParticipant,
+    assignCoHost,
+    removeCoHost,
+    lockMeeting,
+    toggleScreenSharePermission,
+    endMeetingForAll,
+    lowerParticipantHand,
+    socket: socketRef.current,
+  };
+};
+
+export default useWebRTC;

@@ -1,0 +1,332 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  Share2,
+  Hand,
+  Smile,
+  MessageSquare,
+  Users,
+  MoreVertical,
+  PhoneOff,
+  Copy,
+  Check,
+  Captions,
+  ChevronUp,
+  Sparkles,
+  LayoutGrid,
+} from 'lucide-react';
+
+export const MeetingToolbar = ({
+  isAudioMuted,
+  isVideoMuted,
+  isScreenSharing,
+  isHandRaised,
+  chatOpen,
+  participantsOpen,
+  reactionsDrawerOpen = false,
+  transcriptOpen = false,
+  participantsCount = 1,
+  unreadMessagesCount = 0,
+  isRecording = false,
+  recordingDuration = 0,
+  callStartTime = null,
+  onToggleAudio,
+  onToggleVideo,
+  onToggleScreenShare,
+  onToggleHand,
+  onSendReaction,
+  onToggleReactionsDrawer,
+  onToggleChat,
+  onToggleParticipants,
+  onToggleTranscript,
+  onStartRecording,
+  onStopRecording,
+  onLeave,
+  onCopyLink,
+  copiedLink,
+  meetingId = '',
+}) => {
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const reactionsRef = useRef(null);
+  const moreRef = useRef(null);
+
+  // Live Continuous Elapsed Meeting Timer
+  const [elapsedSeconds, setElapsedSeconds] = useState(() => {
+    const base = callStartTime || Date.now();
+    return Math.max(0, Math.floor((Date.now() - base) / 1000));
+  });
+
+  useEffect(() => {
+    const base = callStartTime || Date.now();
+    // Sync immediately
+    setElapsedSeconds(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+
+    const timer = setInterval(() => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [callStartTime]);
+
+  const formatElapsedTime = (totalSecs) => {
+    const hrs = Math.floor(totalSecs / 3600);
+    const mins = Math.floor((totalSecs % 3600) / 60);
+    const secs = totalSecs % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    if (hrs > 0) {
+      return `${hrs}:${pad(mins)}:${pad(secs)}`;
+    }
+    return `${pad(mins)}:${pad(secs)}`;
+  };
+
+  const emojiList = ['👍', '❤️', '😂', '👏', '😮', '🎉', '🙌'];
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (reactionsRef.current && !reactionsRef.current.contains(e.target)) {
+        setReactionsOpen(false);
+      }
+      if (moreRef.current && !moreRef.current.contains(e.target)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  return (
+    <footer className="relative z-30 px-3 sm:px-6 py-3 bg-[#1e1f20] border-t border-white/5 flex items-center justify-between gap-3">
+      {/* Left Section: Live Meeting Elapsed Timer Only */}
+      <div className="flex items-center min-w-0 select-none">
+        <span className="text-sm sm:text-base font-semibold text-white/95 font-mono tracking-wider pl-1" title="Meeting duration">
+          {formatElapsedTime(elapsedSeconds)}
+        </span>
+      </div>
+
+      {/* Center Section: Google Meet Dock Bar */}
+      <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-center">
+        {/* 1. Microphone Toggle (Split pill with chevron) */}
+        <div className="inline-flex items-center rounded-full overflow-hidden bg-[#28292a] p-0.5 shadow-sm">
+          <button
+            type="button"
+            onClick={onToggleAudio}
+            className={`p-2.5 sm:px-3 sm:py-2.5 rounded-full transition cursor-pointer ${
+              isAudioMuted
+                ? 'bg-[#ea4335] text-white shadow-md'
+                : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+            }`}
+            title={isAudioMuted ? 'Turn on microphone' : 'Turn off microphone'}
+          >
+            {isAudioMuted ? <MicOff className="w-4 h-4 sm:w-5 sm:h-5" /> : <Mic className="w-4 h-4 sm:w-5 sm:h-5" />}
+          </button>
+          <button
+            type="button"
+            className="px-1.5 py-2 text-slate-400 hover:text-white transition cursor-pointer"
+            title="Audio settings"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* 2. Camera Toggle (Split pill with chevron - Red when off) */}
+        <div className="inline-flex items-center rounded-full overflow-hidden bg-[#28292a] p-0.5 shadow-sm relative">
+          <button
+            type="button"
+            onClick={onToggleVideo}
+            className={`relative p-2.5 sm:px-3 sm:py-2.5 rounded-full transition cursor-pointer ${
+              isVideoMuted
+                ? 'bg-[#ea4335] text-white shadow-md'
+                : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+            }`}
+            title={isVideoMuted ? 'Turn on camera' : 'Turn off camera'}
+          >
+            {isVideoMuted ? (
+              <VideoOff className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+            ) : (
+              <Video className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+            )}
+          </button>
+          <button
+            type="button"
+            className="px-1.5 py-2 text-slate-400 hover:text-white transition cursor-pointer"
+            title="Video settings"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* 3. Screen Share Toggle (Google Meet present now icon) */}
+        <button
+          type="button"
+          onClick={onToggleScreenShare}
+          className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+            isScreenSharing
+              ? 'bg-[#a8c7fa] text-[#041e49] shadow-md font-bold'
+              : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+          }`}
+          title={isScreenSharing ? 'Stop presenting' : 'Present now'}
+        >
+          <Share2 className="w-4 h-4 sm:w-5 sm:h-5" />
+        </button>
+
+        {/* 4. Emoji / Reactions Picker */}
+        <div className="relative" ref={reactionsRef}>
+          <button
+            type="button"
+            onClick={() => setReactionsOpen(!reactionsOpen)}
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+              reactionsOpen || reactionsDrawerOpen
+                ? 'bg-[#a8c7fa] text-[#041e49]'
+                : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+            }`}
+            title="Send a reaction"
+          >
+            <Smile className="w-4 h-4 sm:w-5 sm:h-5" />
+          </button>
+
+          {reactionsOpen && (
+            <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 bg-[#28292a] border border-white/10 rounded-full px-3 py-1.5 shadow-2xl flex items-center gap-2 z-50 animate-fadeIn">
+              {emojiList.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    onSendReaction(emoji);
+                    setReactionsOpen(false);
+                  }}
+                  className="w-8 h-8 rounded-full hover:bg-white/10 text-lg flex items-center justify-center hover:scale-125 transition-transform cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 5. Closed Captions (CC) Toggle */}
+        {onToggleTranscript && (
+          <button
+            type="button"
+            onClick={onToggleTranscript}
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+              transcriptOpen
+                ? 'bg-[#a8c7fa] text-[#041e49]'
+                : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+            }`}
+            title="Turn on captions"
+          >
+            <Captions className="w-4 h-4 sm:w-5 sm:h-5" />
+          </button>
+        )}
+
+        {/* 6. Raise Hand Toggle (Google Meet blue pill when raised) */}
+        <button
+          type="button"
+          onClick={onToggleHand}
+          className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+            isHandRaised
+              ? 'bg-[#a8c7fa] text-[#041e49] shadow-md ring-2 ring-blue-300'
+              : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+          }`}
+          title={isHandRaised ? 'Lower hand' : 'Raise hand'}
+        >
+          <Hand className={`w-4 h-4 sm:w-5 sm:h-5 ${isHandRaised ? 'fill-[#041e49]' : ''}`} />
+        </button>
+
+        {/* 7. More Options (Three vertical dots) */}
+        <div className="relative" ref={moreRef}>
+          <button
+            type="button"
+            onClick={() => setMoreOpen(!moreOpen)}
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-[#3c4043] hover:bg-[#4a4e52] text-white flex items-center justify-center transition cursor-pointer"
+            title="More options"
+          >
+            <MoreVertical className="w-4 h-4 sm:w-5 sm:h-5" />
+          </button>
+
+          {moreOpen && (
+            <div className="absolute bottom-full mb-3 right-0 w-52 bg-[#28292a] border border-white/10 rounded-2xl p-1.5 shadow-2xl z-50 text-xs space-y-1 animate-fadeIn">
+              <button
+                type="button"
+                onClick={() => {
+                  onCopyLink();
+                  setMoreOpen(false);
+                }}
+                className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center gap-2 transition cursor-pointer"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400" />
+                    <span>Meeting link copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4" />
+                    <span>Copy meeting link</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 8. End Call Button (Google Meet Red Oval) */}
+        <button
+          type="button"
+          onClick={onLeave}
+          className="px-5 sm:px-6 py-2.5 sm:py-3 rounded-full bg-[#ea4335] hover:bg-[#d93025] text-white font-bold transition hover:scale-105 active:scale-95 shadow-md flex items-center justify-center cursor-pointer ml-1"
+          title="Leave call"
+        >
+          <PhoneOff className="w-5 h-5 fill-current" />
+        </button>
+      </div>
+
+      {/* Right Section: Chat & People Toggle Buttons */}
+      <div className="flex items-center gap-2">
+        {/* Chat Toggle Button */}
+        <button
+          type="button"
+          onClick={onToggleChat}
+          className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+            chatOpen
+              ? 'bg-[#a8c7fa] text-[#041e49]'
+              : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+          }`}
+          title="In-call messages"
+        >
+          <MessageSquare className="w-4 h-4 sm:w-5 sm:h-5" />
+          {unreadMessagesCount > 0 && !chatOpen && (
+            <span className="absolute top-0 right-0 w-4 h-4 bg-blue-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
+              {unreadMessagesCount}
+            </span>
+          )}
+        </button>
+
+        {/* People / Participants Toggle Button */}
+        <button
+          type="button"
+          onClick={onToggleParticipants}
+          className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+            participantsOpen
+              ? 'bg-[#a8c7fa] text-[#041e49]'
+              : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+          }`}
+          title="People"
+        >
+          <LayoutGrid className="w-4 h-4 sm:w-5 sm:h-5" />
+          {participantsCount > 1 && (
+            <span className="absolute top-0 right-0 px-1 text-[9px] font-bold bg-[#1e1f20] text-slate-300 rounded-full border border-slate-700">
+              {participantsCount}
+            </span>
+          )}
+        </button>
+      </div>
+    </footer>
+  );
+};
+
+export default MeetingToolbar;

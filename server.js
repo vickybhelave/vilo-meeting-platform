@@ -1,0 +1,71 @@
+import dotenv from 'dotenv';
+dotenv.config();
+
+import http from 'http';
+import express from 'express';
+import { Server as SocketIOServer } from 'socket.io';
+import { createServer as createViteServer } from 'vite';
+import backendApp from './backend/src/app.js';
+import { connectDB } from './backend/src/config/db.js';
+import { initFirebaseAdmin } from './backend/src/config/firebase.js';
+import { initializeSockets } from './backend/src/sockets/index.js';
+import { checkStartingSoonMeetings } from './backend/src/services/notificationService.js';
+
+const PORT = process.env.PORT || 3000;
+
+async function startServer() {
+  console.log('[MeetFlow] Starting Real-Time Meeting Platform with WebRTC & Socket.IO...');
+
+  // Initialize Firebase Admin SDK & connect database
+  initFirebaseAdmin();
+  await connectDB();
+
+  const app = express();
+
+  // Mount backend API routes under /api
+  app.use(backendApp);
+
+  // Create HTTP server
+  const server = http.createServer(app);
+
+  // Initialize Socket.IO with CORS
+  const io = new SocketIOServer(server, {
+    cors: {
+      origin: '*',
+      methods: ['GET', 'POST'],
+    },
+    transports: ['websocket', 'polling'],
+  });
+
+  // Mount WebRTC signaling handlers
+  initializeSockets(io);
+
+  // Background checker for meetings starting soon
+  setInterval(() => {
+    checkStartingSoonMeetings().catch((err) => {
+      console.warn('[Meeting Notification] Starting soon check notice:', err.message);
+    });
+  }, 60000);
+
+  if (process.env.NODE_ENV === 'production') {
+    app.use(express.static('dist'));
+    app.get('*', (req, res) => {
+      res.sendFile('dist/index.html', { root: '.' });
+    });
+  } else {
+    // Mount Vite dev server in middleware mode
+    const vite = await createViteServer({
+      server: { middlewareMode: true, allowedHosts: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`[MeetFlow] Server with WebRTC & Socket.IO is listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[MeetFlow] Failed to start server:', err);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Real-Time Meeting Platform",
+  "description": "Full-stack real-time meeting platform with Firebase Google Authentication, MongoDB user management, and meeting dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
