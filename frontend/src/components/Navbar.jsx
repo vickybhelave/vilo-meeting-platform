@@ -68,20 +68,25 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0c0e14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 transition-colors h-14">
+    <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0c0e14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 transition-colors h-16">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
         {/* Brand & Breadcrumb */}
-        <div className="flex items-center gap-6 min-w-0">
-          <Link to="/dashboard" className="flex items-center gap-2.5 group shrink-0" title="Vilo">
+        <div className="flex items-center gap-4 sm:gap-6 min-w-0">
+          <Link
+            to="/dashboard"
+            className="flex items-center gap-3 group shrink-0"
+            title="Vilo - Real-Time Meeting Platform"
+          >
             <ViloBrand
-              logoClassName="w-8 h-8 group-hover:scale-105 transition-transform drop-shadow-sm"
-              textClassName="font-extrabold text-lg sm:text-xl tracking-tight text-slate-900 dark:text-white"
+              className="flex items-center gap-2.5 sm:gap-3"
+              logoClassName="w-[38px] h-[38px] sm:w-[42px] sm:h-[42px] group-hover:scale-105 transition-transform duration-200 drop-shadow-md shrink-0"
+              wordmarkClassName="h-5 sm:h-6 w-auto object-contain select-none drop-shadow-sm"
+              variant="brand"
             />
           </Link>
 
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
-            <span className="text-slate-300 dark:text-slate-700">/</span>
-            <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
+          <div className="hidden sm:flex items-center gap-2.5 text-xs text-slate-400 pl-2 border-l border-slate-200 dark:border-slate-800">
+            <span className="font-semibold text-slate-700 dark:text-slate-300 truncate text-sm">
               {getPageTitle()}
             </span>
           </div>

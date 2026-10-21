@@ -39,8 +39,8 @@ export const DashboardLayout = () => {
       />
 
       <div className="flex-1 flex max-w-7xl w-full mx-auto">
-        {/* Left Sidebar */}
-        <div className="hidden lg:block">
+        {/* Left Sidebar - Sticky & Fixed, never scrolls with the page */}
+        <div className="hidden lg:block shrink-0 sticky top-16 h-[calc(100vh-4rem)]">
           <Sidebar
             onOpenCreate={() => setCreateOpen(true)}
             onOpenJoin={() => setJoinOpen(true)}

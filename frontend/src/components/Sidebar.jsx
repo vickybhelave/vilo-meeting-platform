@@ -41,8 +41,8 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
   ];
 
   return (
-    <aside className="w-64 bg-white dark:bg-[#0c0e14] border-r border-slate-200 dark:border-slate-800/80 flex flex-col justify-between shrink-0 min-h-[calc(100vh-3.5rem)] select-none">
-      <div className="p-4 space-y-6">
+    <aside className="w-64 bg-white dark:bg-[#0c0e14] border-r border-slate-200 dark:border-slate-800/80 flex flex-col justify-between shrink-0 h-full overflow-hidden select-none">
+      <div className="p-3.5 space-y-4 overflow-hidden flex-1 flex flex-col justify-start">
         {/* Quick Launch Buttons */}
         <div className="space-y-2">
           <button
@@ -66,7 +66,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
         {/* Group 1: Workspace */}
         <div className="space-y-1">
-          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1.5">
+          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1">
             Workspace
           </span>
           <nav className="space-y-0.5">
@@ -94,7 +94,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
         {/* Group 2: Communications */}
         <div className="space-y-1">
-          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1.5">
+          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1">
             Communication
           </span>
           <nav className="space-y-0.5">
@@ -122,7 +122,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
         {/* Group 3: Preferences */}
         <div className="space-y-1">
-          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1.5">
+          <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500 mb-1">
             Preferences
           </span>
           <nav className="space-y-0.5">
@@ -150,7 +150,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
       </div>
 
       {/* Bottom User Profile Section */}
-      <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-[#0a0c10]/50">
+      <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-[#0a0c10]/50 shrink-0">
         <div className="flex items-center justify-between gap-2 p-1.5 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition">
           <div className="flex items-center gap-2.5 min-w-0">
             <UserAvatar user={user} size="sm" showStatus={true} />

@@ -4,10 +4,10 @@ import React from 'react';
  * Vilo Camera Logo Mark (Icon Only)
  * High-fidelity vector recreation of the 3D stylized rounded triangle video camera ribbon
  */
-export const ViloLogoMark = ({ className = 'w-8 h-8', ...props }) => {
+export const ViloLogoMark = ({ className = 'w-[38px] h-[38px] sm:w-[42px] sm:h-[42px] shrink-0', ...props }) => {
   return (
     <svg
-      viewBox="0 0 120 100"
+      viewBox="18 16 85 66"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
@@ -75,28 +75,102 @@ export const ViloLogoMark = ({ className = 'w-8 h-8', ...props }) => {
   );
 };
 
+import viloLogoBrand from '../assets/vilo-logo-brand.png';
+import viloLogoMidnight from '../assets/vilo-logo-midnight.png';
+import viloLogoVibrant from '../assets/vilo-logo-vibrant.png';
+import viloLogoWhite from '../assets/vilo-logo-white.png';
+import viloLogoBlack from '../assets/vilo-logo-black.png';
+
 /**
- * Vilo Brand Wordmark Component (Logo Mark + 'Vilo' Typography with Signature Purple Dot)
+ * Custom Winged VILO Brand Wordmark Component
+ * Renders the exact aerodynamic winged 'VILO' logo with the signature teal speed streak
+ * Supports: 'brand' (Violet/Indigo/Blue gradient), 'midnight', 'white', or 'black'
+ */
+export const ViloWingedWordmark = ({
+  className = 'h-5 sm:h-6 w-auto object-contain select-none',
+  variant = 'brand',
+  alt = 'VILO',
+  ...props
+}) => {
+  if (variant === 'midnight') {
+    return (
+      <img
+        src={viloLogoMidnight}
+        alt={alt}
+        className={className}
+        draggable={false}
+        {...props}
+      />
+    );
+  }
+
+  if (variant === 'black') {
+    return (
+      <img
+        src={viloLogoBlack}
+        alt={alt}
+        className={className}
+        draggable={false}
+        {...props}
+      />
+    );
+  }
+
+  if (variant === 'white') {
+    return (
+      <img
+        src={viloLogoWhite}
+        alt={alt}
+        className={className}
+        draggable={false}
+        {...props}
+      />
+    );
+  }
+
+  // Default: 'brand' / 'auto' - Royal Indigo-Violet-Blue Gradient in light mode, Vibrant in dark mode
+  return (
+    <>
+      <img
+        src={viloLogoBrand}
+        alt={alt}
+        className={`${className} dark:hidden drop-shadow-sm`}
+        draggable={false}
+        {...props}
+      />
+      <img
+        src={viloLogoVibrant}
+        alt={alt}
+        className={`${className} hidden dark:block drop-shadow-sm`}
+        draggable={false}
+        {...props}
+      />
+    </>
+  );
+};
+
+export const ViloWingedLogo = ViloWingedWordmark;
+
+/**
+ * Vilo Brand Header Component (App Camera Logo Mark + Custom Winged VILO Wordmark)
  */
 export const ViloBrand = ({
-  className = 'flex items-center gap-2.5',
-  logoClassName = 'w-8 h-8',
-  textClassName = 'font-extrabold text-xl tracking-tight text-slate-900 dark:text-white',
+  className = 'flex items-center gap-2.5 sm:gap-3',
+  showLogoMark = true,
+  logoClassName = 'w-[38px] h-[38px] sm:w-[42px] sm:h-[42px] shrink-0 drop-shadow-md',
+  wordmarkClassName = 'h-5 sm:h-6 w-auto object-contain select-none',
+  variant = 'brand',
   showText = true,
 }) => {
   return (
     <div className={className}>
-      <ViloLogoMark className={logoClassName} />
+      {showLogoMark && <ViloLogoMark className={logoClassName} />}
       {showText && (
-        <span className={textClassName}>
-          V<span className="relative inline-block">
-            i
-            <span
-              className="absolute -top-[0.25em] left-1/2 -translate-x-1/2 w-[0.28em] h-[0.28em] rounded-full bg-[#8B5CF6] pointer-events-none shadow-sm shadow-purple-500/50"
-              style={{ backgroundColor: '#8B5CF6' }}
-            />
-          </span>lo
-        </span>
+        <ViloWingedWordmark
+          className={wordmarkClassName}
+          variant={variant}
+          alt="VILO"
+        />
       )}
     </div>
   );

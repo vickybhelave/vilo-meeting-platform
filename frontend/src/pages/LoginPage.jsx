@@ -4,7 +4,7 @@ import { ShieldCheck, Sparkles, AlertCircle } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import { isFirebaseConfigured } from '../services/firebase.js';
-import { ViloLogoMark } from '../components/ViloLogo.jsx';
+import { ViloLogoMark, ViloWingedWordmark } from '../components/ViloLogo.jsx';
 
 export const LoginPage = () => {
   const { loginWithGoogle, authError } = useAuth();
@@ -31,17 +31,17 @@ export const LoginPage = () => {
       {/* Decorative top border gradient */}
       <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 via-violet-500 to-pink-500" />
 
-      {/* Vilo Brand Icon */}
-      <div className="flex justify-center mb-5">
-        <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-slate-700/60 flex items-center justify-center p-3 shadow-2xl shadow-indigo-600/30">
+      {/* Vilo Brand Icon & Winged Wordmark */}
+      <div className="flex flex-col items-center justify-center mb-6 gap-3">
+        <div className="w-18 h-18 rounded-3xl bg-slate-800/80 border border-slate-700/60 flex items-center justify-center p-3 shadow-2xl shadow-indigo-600/30">
           <ViloLogoMark className="w-full h-full drop-shadow-md" />
         </div>
+        <ViloWingedWordmark
+          className="h-7.5 sm:h-9 w-auto object-contain drop-shadow-md"
+          variant="brand"
+          alt="VILO"
+        />
       </div>
-
-      {/* Headings with Signature Purple Dot on the i */}
-      <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mb-2">
-        Welcome to V<span className="relative inline-block">i<span className="absolute -top-[0.22em] left-1/2 -translate-x-1/2 w-[0.25em] h-[0.25em] rounded-full bg-[#8B5CF6] pointer-events-none shadow-sm shadow-purple-500/50" /></span>lo
-      </h1>
       <p className="text-sm text-slate-400 mb-8 max-w-xs mx-auto">
         Ultra-low latency real-time video meetings & enterprise collaboration
       </p>
