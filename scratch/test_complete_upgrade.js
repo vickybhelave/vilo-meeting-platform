@@ -11,7 +11,7 @@
 
 import { io } from 'socket.io-client';
 
-const SERVER_URL = 'http://localhost:3001';
+const SERVER_URL = process.env.SERVER_URL || 'http://localhost:5000';
 const TEST_MEETING_ID = `test_mtg_${Date.now()}`;
 
 let passedCount = 0;

@@ -9,7 +9,7 @@ export const authService = {
       idToken,
       clientProfile,
     });
-    return res.data;
+    return res.data?.data || res.data;
   },
 
   /**

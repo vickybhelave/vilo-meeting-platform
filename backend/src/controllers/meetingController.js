@@ -5,6 +5,7 @@ import {
   getMeetingByIdOrCode,
   updateMeetingRecord,
   cancelMeetingRecord,
+  reopenMeetingRecord,
   getUserInvitationsCategorized,
   respondToInvitation,
   createInvitations,
@@ -204,6 +205,24 @@ export const cancelMeeting = async (req, res, next) => {
     const { id } = req.params;
     const cancelled = await cancelMeetingRecord(id, req.firebaseUid);
     return successResponse(res, 'Meeting cancelled successfully', { meeting: cancelled });
+  } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Reopen / Reactivate Meeting
+ * @route   POST /api/meetings/:id/reopen
+ * @access  Private
+ */
+export const reopenMeeting = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const reopened = await reopenMeetingRecord(id, req.firebaseUid);
+    return successResponse(res, 'Meeting reopened successfully', { meeting: reopened });
   } catch (error) {
     if (error.statusCode) {
       return errorResponse(res, error.message, error.statusCode);

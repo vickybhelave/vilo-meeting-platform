@@ -536,10 +536,11 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
     throw error;
   }
 
-  const { title, description, scheduledDate, startTime, endTime, durationMinutes, passcode, settings } = updatePayload;
+  const { title, description, scheduledDate, startTime, endTime, durationMinutes, passcode, settings, status } = updatePayload;
 
   const updates = {};
   if (title) updates.title = title.trim();
+  if (status) updates.status = status;
   if (description !== undefined) updates.description = description.trim();
   if (scheduledDate) updates.scheduledDate = new Date(scheduledDate);
   if (startTime) updates.startTime = new Date(startTime);
@@ -611,6 +612,42 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
   }
 
   return meeting;
+};
+
+/**
+ * Reopen / Reactivate Meeting Record
+ */
+export const reopenMeetingRecord = async (meetingIdOrCode, callerUid) => {
+  const { connected } = getDbStatus();
+  const meeting = await getMeetingByIdOrCode(meetingIdOrCode);
+
+  if (!meeting) {
+    const error = new Error('Meeting not found');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const updates = {
+    status: 'active',
+  };
+
+  if (connected) {
+    const updated = await Meeting.findByIdAndUpdate(meeting._id, { $set: updates }, { new: true }).lean();
+    return updated;
+  }
+
+  const memIdx = inMemoryMeetings.findIndex(
+    (m) => m.meetingId === meeting.meetingId || m._id === meeting._id || m.meetingCode === meeting.meetingCode
+  );
+  if (memIdx !== -1) {
+    inMemoryMeetings[memIdx] = {
+      ...inMemoryMeetings[memIdx],
+      ...updates,
+    };
+    return inMemoryMeetings[memIdx];
+  }
+
+  return { ...meeting, ...updates };
 };
 
 /**

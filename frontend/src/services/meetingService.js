@@ -110,4 +110,9 @@ export const meetingService = {
     const res = await api.post(`/meetings/${meetingId}/end`, sessionData);
     return res.data?.meeting;
   },
+
+  async reopenMeeting(meetingId) {
+    const res = await api.post(`/meetings/${meetingId}/reopen`);
+    return res.data?.meeting;
+  },
 };

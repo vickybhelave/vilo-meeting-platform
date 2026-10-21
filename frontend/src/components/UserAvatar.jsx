@@ -7,7 +7,14 @@ const statusColors = {
   inactive: 'bg-slate-400 ring-white dark:ring-slate-900',
 };
 
-export const UserAvatar = ({ user, size = 'md', showStatus = true, customGradient = '', className = '' }) => {
+export const UserAvatar = ({
+  user,
+  photo: directPhoto = '',
+  size = 'md',
+  showStatus = true,
+  customGradient = '',
+  className = '',
+}) => {
   const sizeClasses = {
     xs: 'w-6 h-6 text-[10px]',
     sm: 'w-8 h-8 text-xs',
@@ -28,8 +35,18 @@ export const UserAvatar = ({ user, size = 'md', showStatus = true, customGradien
     '3xl': 'w-6 h-6 bottom-2 right-2 ring-2',
   };
 
-  const name = user?.name || 'User';
-  const photo = user?.profilePhoto;
+  const name = user?.name || (typeof user === 'string' ? user : 'User');
+  const photo =
+    directPhoto ||
+    user?.profilePhoto ||
+    user?.photoURL ||
+    user?.photo ||
+    user?.picture ||
+    user?.avatar ||
+    user?.image ||
+    user?.avatarUrl ||
+    (typeof user === 'string' && (user.startsWith('http') || user.startsWith('data:') || user.startsWith('/')) ? user : '');
+
   const status = user?.status || 'active';
 
   // Compute initials
@@ -52,12 +69,15 @@ export const UserAvatar = ({ user, size = 'md', showStatus = true, customGradien
           <img
             src={photo}
             alt={name}
+            referrerPolicy="no-referrer"
+            loading="eager"
             className="w-full h-full rounded-full object-cover block select-none pointer-events-none"
             onError={(e) => {
-              // Fallback to initials if photo fails to load
+              // Fallback to initials if photo completely fails to load
               e.currentTarget.style.display = 'none';
-              if (e.currentTarget.nextSibling) {
-                e.currentTarget.nextSibling.style.display = 'flex';
+              const fallbackEl = e.currentTarget.parentElement?.querySelector('.user-avatar-initials');
+              if (fallbackEl) {
+                fallbackEl.style.display = 'flex';
               }
             }}
           />
@@ -65,7 +85,7 @@ export const UserAvatar = ({ user, size = 'md', showStatus = true, customGradien
 
         <div
           style={{ display: photo ? 'none' : 'flex' }}
-          className={`w-full h-full rounded-full bg-gradient-to-tr ${
+          className={`user-avatar-initials w-full h-full rounded-full bg-gradient-to-tr ${
             customGradient || 'from-indigo-600 to-violet-500'
           } text-white items-center justify-center font-bold select-none`}
         >

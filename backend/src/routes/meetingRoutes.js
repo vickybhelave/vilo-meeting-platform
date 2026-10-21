@@ -19,6 +19,7 @@ import {
   getMeetingTranscripts,
   generateMeetingAiSummary,
   endMeetingSession,
+  reopenMeeting,
   getParticipantSessionStatus,
   getActiveParticipantCount,
 } from '../controllers/meetingController.js';
@@ -61,5 +62,6 @@ router.post('/:id/transcripts', saveMeetingTranscripts);
 router.get('/:id/transcripts', getMeetingTranscripts);
 router.post('/:id/ai-summary', generateMeetingAiSummary);
 router.post('/:id/end', endMeetingSession);
+router.post('/:id/reopen', reopenMeeting);
 
 export default router;

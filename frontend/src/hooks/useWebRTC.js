@@ -606,6 +606,49 @@ export const useWebRTC = () => {
     socketRef.current = socket;
     setConnectionStatus('connecting');
 
+    // Remove any prior listeners to avoid duplicate bindings on re-render / reconnect
+    socket.removeAllListeners('connect');
+    socket.removeAllListeners('disconnect');
+    socket.removeAllListeners('waiting-room-status');
+    socket.removeAllListeners('waiting-list-update');
+    socket.removeAllListeners('admitted-to-meeting');
+    socket.removeAllListeners('rejected-from-meeting');
+    socket.removeAllListeners('meeting-locked-error');
+    socket.removeAllListeners('user-joined');
+    socket.removeAllListeners('participant:joined');
+    socket.removeAllListeners('webrtc-offer');
+    socket.removeAllListeners('webrtc-answer');
+    socket.removeAllListeners('webrtc-ice-candidate');
+    socket.removeAllListeners('user-toggle-audio');
+    socket.removeAllListeners('user-toggle-video');
+    socket.removeAllListeners('user-toggle-screen-share');
+    socket.removeAllListeners('raise-hand');
+    socket.removeAllListeners('lower-hand');
+    socket.removeAllListeners('user-left');
+    socket.removeAllListeners('participant:left');
+    socket.removeAllListeners('network-quality-update');
+    socket.removeAllListeners('waiting-room-changed');
+    socket.removeAllListeners('host-transferred');
+    socket.removeAllListeners('recording:started');
+    socket.removeAllListeners('recording:stopped');
+    socket.removeAllListeners('caption:stream');
+    socket.removeAllListeners('breakout:rooms-created');
+    socket.removeAllListeners('breakout:assigned');
+    socket.removeAllListeners('breakout:announcement');
+
+    // Deduplication caches for joined/left events
+    const processedEvents = new Set();
+    const isEventProcessed = (evtKey) => {
+      if (!evtKey) return false;
+      if (processedEvents.has(evtKey)) return true;
+      processedEvents.add(evtKey);
+      if (processedEvents.size > 300) {
+        const first = processedEvents.values().next().value;
+        processedEvents.delete(first);
+      }
+      return false;
+    };
+
     socket.on('connect', () => {
       setConnectionStatus('connected');
     });
@@ -657,12 +700,27 @@ export const useWebRTC = () => {
       // Request chat history
       socket.emit('get-chat-history', { meetingId });
 
-      // Connect with existing participants
+      // Connect with existing participants (strictly excluding self and stale duplicates)
+      const myUserId = currentUserRef.current?.userId;
       for (const p of participants || []) {
         const { socketId, user } = p;
+        if (!socketId || socketId === socket.id) continue;
+        if (myUserId && user?.userId === myUserId) continue;
 
         setRemoteParticipants((prev) => {
           const next = new Map(prev);
+          // Clean up any stale participant entry with the SAME userId under an older socket
+          if (user?.userId) {
+            for (const [sId, existingP] of prev.entries()) {
+              if (existingP.user?.userId === user.userId && sId !== socketId) {
+                next.delete(sId);
+                if (peersRef.current.has(sId)) {
+                  try { peersRef.current.get(sId).close(); } catch (e) {}
+                  peersRef.current.delete(sId);
+                }
+              }
+            }
+          }
           next.set(socketId, {
             socketId,
             user,
@@ -705,7 +763,12 @@ export const useWebRTC = () => {
 
     // 6. Another user joined room
     const handleParticipantJoined = ({ socketId, user, eventId, participantName }) => {
-      if (socket.id === socketId) return;
+      if (!socketId || socket.id === socketId) return;
+      const myUserId = currentUserRef.current?.userId;
+      if (myUserId && user?.userId === myUserId) return;
+
+      const evtKey = eventId || `join_${socketId}_${user?.userId || ''}`;
+      if (isEventProcessed(evtKey)) return;
 
       const pName = participantName || user?.name || 'A participant';
       const evtId = eventId || `join_${socketId}_${Date.now()}`;
@@ -723,6 +786,18 @@ export const useWebRTC = () => {
 
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
+        // Clean up any stale participant entry with the SAME userId under an older socket
+        if (user?.userId) {
+          for (const [sId, existingP] of prev.entries()) {
+            if (existingP.user?.userId === user.userId && sId !== socketId) {
+              next.delete(sId);
+              if (peersRef.current.has(sId)) {
+                try { peersRef.current.get(sId).close(); } catch (e) {}
+                peersRef.current.delete(sId);
+              }
+            }
+          }
+        }
         next.set(socketId, {
           socketId,
           user,
@@ -984,7 +1059,10 @@ export const useWebRTC = () => {
 
     // 13. Participant Left
     const handleParticipantLeft = ({ socketId, eventId, participantName, user }) => {
-      if (socket.id === socketId) return;
+      if (!socketId || socket.id === socketId) return;
+
+      const evtKey = eventId || `leave_${socketId}_${user?.userId || ''}`;
+      if (isEventProcessed(evtKey)) return;
 
       const existing = remoteParticipantsRef.current.get(socketId);
       const pName = participantName || user?.name || existing?.user?.name || 'A participant';
@@ -1012,6 +1090,18 @@ export const useWebRTC = () => {
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
         next.delete(socketId);
+        // Also clean up any socket that shared the same userId
+        if (user?.userId) {
+          for (const [sId, existingP] of prev.entries()) {
+            if (existingP.user?.userId === user.userId) {
+              next.delete(sId);
+              if (peersRef.current.has(sId)) {
+                try { peersRef.current.get(sId).close(); } catch (e) {}
+                peersRef.current.delete(sId);
+              }
+            }
+          }
+        }
         return next;
       });
     };
@@ -1456,6 +1546,8 @@ export const useWebRTC = () => {
       }
     },
     socket: socketRef.current,
+    socketRef,
+    localSocketId: socketRef.current?.id,
   };
 };
 

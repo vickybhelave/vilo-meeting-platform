@@ -98,7 +98,7 @@ class SoundService {
    * Lazy initialization of Web Audio AudioContext
    */
   getAudioContext() {
-    if (!this.audioCtx) {
+    if (!this.audioCtx && typeof window !== 'undefined') {
       const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
       if (AudioCtxClass) {
         this.audioCtx = new AudioCtxClass();
@@ -111,21 +111,24 @@ class SoundService {
    * Unlock AudioContext on permitted user interactions
    */
   setupUnlockListeners() {
-    const unlock = () => {
-      const ctx = this.getAudioContext();
-      if (ctx && ctx.state === 'suspended') {
-        ctx.resume().then(() => {
+    const unlock = (e) => {
+      if (e && e.isTrusted === false) return;
+      if (!this.audioCtx) {
+        this.getAudioContext();
+      }
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        this.audioCtx.resume().then(() => {
           this.isUnlocked = true;
         }).catch(() => {});
-      } else if (ctx && ctx.state === 'running') {
+      } else if (this.audioCtx && this.audioCtx.state === 'running') {
         this.isUnlocked = true;
       }
     };
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('click', unlock, { once: false, passive: true });
-      window.addEventListener('keydown', unlock, { once: false, passive: true });
-      window.addEventListener('touchstart', unlock, { once: false, passive: true });
+      window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+      window.addEventListener('keydown', unlock, { once: true, passive: true });
+      window.addEventListener('touchstart', unlock, { once: true, passive: true });
     }
   }
 

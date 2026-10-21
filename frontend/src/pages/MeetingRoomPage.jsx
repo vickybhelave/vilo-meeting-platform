@@ -29,6 +29,7 @@ import { useMeetingTranscription } from '../hooks/useMeetingTranscription.js';
 import { meetingService } from '../services/meetingService.js';
 import { connectSocket } from '../services/socket.js';
 import ParticipantVideoTile from '../components/ParticipantVideoTile.jsx';
+import ParticipantGrid from '../components/ParticipantGrid.jsx';
 import ScreenShareStage from '../components/ScreenShareStage.jsx';
 import MeetingToolbar from '../components/MeetingToolbar.jsx';
 import MeetingTopBar from '../components/MeetingTopBar.jsx';
@@ -80,6 +81,17 @@ export const MeetingRoomPage = () => {
 
   // Phase 8: Breakout Rooms Modal State
   const [breakoutModalOpen, setBreakoutModalOpen] = useState(false);
+
+  // Persistent unique tab session ID for this browser tab
+  const [tabSessionId] = useState(() => {
+    let sid = sessionStorage.getItem(`meetflow_tab_uid_${meetingId}`);
+    if (!sid) {
+      sid = 'user-' + Math.random().toString(36).substring(2, 9);
+      sessionStorage.setItem(`meetflow_tab_uid_${meetingId}`, sid);
+    }
+    return sid;
+  });
+  const currentUserId = user?.firebaseUid || tabSessionId;
 
   // Track live call start time (persists through refresh for accurate count-up)
   const [callStartTime] = useState(() => {
@@ -203,6 +215,7 @@ export const MeetingRoomPage = () => {
     leaveBreakoutRoom,
     closeAllBreakoutRooms,
     broadcastBreakoutAnnouncement,
+    localSocketId,
   } = useWebRTC();
 
   // Handle Recording start/stop with server notification
@@ -413,20 +426,21 @@ export const MeetingRoomPage = () => {
     const isMeetingCreator = meeting?.hostId === user?.firebaseUid;
     const isHostingIdentity = isMeetingCreator;
 
-    // Generate distinct tab session ID when testing with multiple users or if joining as participant
-    let tabSessionId = sessionStorage.getItem(`meetflow_tab_uid_${meetingId}`);
-    if (!tabSessionId) {
-      tabSessionId = 'user-' + Math.random().toString(36).substring(2, 9);
-      sessionStorage.setItem(`meetflow_tab_uid_${meetingId}`, tabSessionId);
-    }
-
-    const assignedUserId = user?.firebaseUid || tabSessionId;
+    const resolvedLocalPhoto =
+      user?.profilePhoto ||
+      user?.photoURL ||
+      user?.photo ||
+      user?.picture ||
+      user?.avatar ||
+      '';
 
     const userProfile = {
-      userId: assignedUserId,
+      userId: currentUserId,
       name: trimmedName,
       email: user?.email || `${trimmedName.toLowerCase().replace(/\s+/g, '')}@meetflow.io`,
-      profilePhoto: user?.profilePhoto || '',
+      profilePhoto: resolvedLocalPhoto,
+      photoURL: resolvedLocalPhoto,
+      photo: resolvedLocalPhoto,
       role: isHostingIdentity ? 'HOST' : 'PARTICIPANT',
     };
 
@@ -441,27 +455,6 @@ export const MeetingRoomPage = () => {
     }
     if (isTranscribing) {
       stopTranscription();
-    }
-    try {
-      if (meeting) {
-        const currentParticipants = Array.from(remoteParticipants.values()).map((p) => ({
-          userId: p.user?.userId || '',
-          email: p.user?.email || '',
-          name: p.user?.name || 'Participant',
-          role: p.user?.role || 'attendee',
-        }));
-        currentParticipants.push({
-          userId: user?.firebaseUid || '',
-          email: user?.email || '',
-          name: displayName || user?.name || 'Participant',
-          role: role || 'attendee',
-        });
-        await meetingService.endMeeting(meeting.meetingId || meetingId, {
-          participants: currentParticipants,
-        });
-      }
-    } catch (e) {
-      console.warn('Meeting leave record notice:', e);
     }
     leaveMeeting();
     navigate('/history');
@@ -516,7 +509,7 @@ export const MeetingRoomPage = () => {
         socketId: 'local',
         isLocal: true,
         name: displayName,
-        photo: user?.profilePhoto || '',
+        photo: user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || '',
         handRaisedAt: localHandRaisedAt || Date.now(),
         role,
       });
@@ -529,7 +522,7 @@ export const MeetingRoomPage = () => {
           socketId: sId,
           isLocal: false,
           name: p.user?.name || 'Participant',
-          photo: p.user?.profilePhoto || '',
+          photo: p.user?.profilePhoto || p.user?.photoURL || p.user?.photo || p.user?.picture || p.user?.avatar || p.photo || '',
           handRaisedAt: p.user?.handRaisedAt || 0,
           role: p.user?.role || 'attendee',
         });
@@ -553,6 +546,69 @@ export const MeetingRoomPage = () => {
     });
     return map;
   }, [handRaisedQueue]);
+
+  // Deduplicated list of remote participants (guarantees zero duplicate tiles)
+  const remoteList = useMemo(() => {
+    const list = [];
+    const seenUserIds = new Set();
+
+    for (const p of remoteParticipants.values()) {
+      if (!p || !p.socketId) continue;
+      // Exclude self if socketId matches local socket
+      if (localSocketId && p.socketId === localSocketId) continue;
+
+      const pUid = p.user?.userId;
+      // Exclude self if userId matches local user
+      if (pUid && currentUserId && pUid === currentUserId) continue;
+
+      // Deduplicate by userId if present, otherwise by socketId
+      const dedupeKey = pUid || p.socketId;
+      if (seenUserIds.has(dedupeKey)) continue;
+      seenUserIds.add(dedupeKey);
+
+      list.push(p);
+    }
+    return list;
+  }, [remoteParticipants, currentUserId, localSocketId]);
+
+  const totalCount = 1 + remoteList.length;
+
+  // Local participant representation for ParticipantGrid
+  const localParticipant = useMemo(() => {
+    const resolvedLocalPhoto =
+      user?.profilePhoto ||
+      user?.photoURL ||
+      user?.photo ||
+      user?.picture ||
+      user?.avatar ||
+      '';
+
+    return {
+      socketId: 'local',
+      userId: currentUserId,
+      name: displayName || 'You',
+      photo: resolvedLocalPhoto,
+      profilePhoto: resolvedLocalPhoto,
+      photoURL: resolvedLocalPhoto,
+      isLocal: true,
+      stream: localStream,
+      role,
+      isAudioMuted,
+      isVideoMuted,
+      isScreenSharing,
+      isHandRaised,
+    };
+  }, [currentUserId, displayName, user, localStream, role, isAudioMuted, isVideoMuted, isScreenSharing, isHandRaised]);
+
+  // If the pinned participant leaves, restore normal grid automatically
+  useEffect(() => {
+    if (!pinnedSocketId) return;
+    if (pinnedSocketId === 'local') return;
+    const isStillPresent = remoteList.some((p) => p.socketId === pinnedSocketId || p.user?.userId === pinnedSocketId);
+    if (!isStillPresent) {
+      setPinnedSocketId(null);
+    }
+  }, [pinnedSocketId, remoteList]);
 
   if (loadingMeeting) {
     return (
@@ -666,26 +722,44 @@ export const MeetingRoomPage = () => {
   // Completed meeting screen
   if (meeting.status === 'completed') {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 text-slate-400 flex items-center justify-center mx-auto mb-4">
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
+        <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 text-indigo-400 flex items-center justify-center mx-auto mb-4 shadow-lg shadow-indigo-500/5">
           <Clock className="w-8 h-8" />
         </div>
         <h1 className="text-xl font-bold mb-2">Meeting Concluded</h1>
         <p className="text-xs text-slate-400 max-w-sm mb-6">
-          This meeting has ended. You can review transcripts and notes from your dashboard.
+          This meeting was ended earlier. You can reopen the room to start collaborating again.
         </p>
-        <div className="flex gap-3">
+        <div className="flex flex-col sm:flex-row items-center gap-3">
           <button
-            onClick={() => navigate('/history')}
-            className="px-5 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-white text-xs font-semibold transition cursor-pointer"
+            type="button"
+            onClick={async () => {
+              try {
+                await meetingService.reopenMeeting(meeting.meetingId || meeting.meetingCode || meetingId);
+              } catch (e) {
+                console.warn('[Meeting] Reopen meeting notice:', e);
+              }
+              setMeeting((prev) => ({ ...prev, status: 'active' }));
+              setInCall(false);
+            }}
+            className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-indigo-600/25 active:scale-[0.98]"
           >
-            Meeting History
+            <Video className="w-4 h-4" />
+            <span>Reopen & Join Meeting</span>
           </button>
           <button
+            type="button"
             onClick={() => navigate('/dashboard')}
-            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition cursor-pointer"
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition cursor-pointer"
           >
             Return to Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/history')}
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-800 hover:bg-slate-800 text-slate-400 text-xs font-medium transition cursor-pointer"
+          >
+            Meeting History
           </button>
         </div>
       </div>
@@ -843,7 +917,11 @@ export const MeetingRoomPage = () => {
                 {isVideoMuted && (
                   <div className="flex flex-col items-center gap-3 animate-fadeIn">
                     <UserAvatar
-                      user={{ name: displayName, profilePhoto: user?.profilePhoto }}
+                      user={{
+                        name: displayName,
+                        profilePhoto: user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || '',
+                      }}
+                      photo={user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || ''}
                       size="xl"
                       showStatus={false}
                     />
@@ -1006,9 +1084,6 @@ export const MeetingRoomPage = () => {
   // ==========================================
   // VIEW 3: LIVE MEETING SCREEN
   // ==========================================
-  const remoteList = Array.from(remoteParticipants.values());
-  const totalCount = 1 + remoteList.length;
-
   // Detect if local or any remote user is sharing screen
   const remotePresenter = remoteList.find((p) => p.isScreenSharing);
   const isPresenting = isScreenSharing || Boolean(remotePresenter);
@@ -1030,14 +1105,6 @@ export const MeetingRoomPage = () => {
         role: remotePresenter.user?.role || (remotePresenter.user?.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT'),
       }
     : null;
-
-  const getGridClass = () => {
-    if (totalCount === 1) return 'grid-cols-1 max-w-3xl';
-    if (totalCount === 2) return 'grid-cols-1 md:grid-cols-2 max-w-5xl';
-    if (totalCount <= 4) return 'grid-cols-1 sm:grid-cols-2 max-w-6xl';
-    if (totalCount <= 6) return 'grid-cols-2 lg:grid-cols-3 max-w-7xl';
-    return 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4 max-w-7xl';
-  };
 
   return (
     <div className="h-screen w-screen bg-[#121314] text-white flex flex-col justify-between relative overflow-hidden select-none font-sans">
@@ -1172,9 +1239,11 @@ export const MeetingRoomPage = () => {
                     {/* Local User Camera Tile */}
                     <div className="w-48 sm:w-56 lg:w-full aspect-video rounded-2xl overflow-hidden shadow-md shrink-0">
                       <ParticipantVideoTile
+                        participantId={currentUserId}
+                        index={0}
                         stream={localStream}
                         name={displayName}
-                        photo={user?.profilePhoto}
+                        photo={user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || ''}
                         isLocal={true}
                         role={role}
                         isAudioMuted={isAudioMuted}
@@ -1185,20 +1254,24 @@ export const MeetingRoomPage = () => {
                         activeReaction={participantReactions?.get('local')?.reaction}
                         isPinned={pinnedSocketId === 'local'}
                         onPin={() => setPinnedSocketId(pinnedSocketId === 'local' ? null : 'local')}
+                        networkQuality={networkQuality}
                       />
                     </div>
 
                     {/* Remote Participants Camera Tiles */}
-                    {remoteList.map((p) => {
+                    {remoteList.map((p, idx) => {
                       const u = p.user || {};
                       const participantRole = u.role || (u.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT');
+                      const pPhoto = u.profilePhoto || u.photoURL || u.photo || u.picture || u.avatar || p.photo || '';
 
                       return (
                         <div key={p.socketId} className="w-48 sm:w-56 lg:w-full aspect-video rounded-2xl overflow-hidden shadow-md shrink-0">
                           <ParticipantVideoTile
+                            participantId={u.userId || p.socketId}
+                            index={idx + 1}
                             stream={p.stream}
                             name={u.name || 'Participant'}
-                            photo={u.profilePhoto}
+                            photo={pPhoto}
                             isLocal={false}
                             role={participantRole}
                             isAudioMuted={!p.audioEnabled}
@@ -1218,103 +1291,17 @@ export const MeetingRoomPage = () => {
                 </aside>
               )}
             </div>
-          ) : remoteList.length === 1 && !pinnedSocketId ? (
-            /* Google Meet 1:1 Layout: Full Stage Remote User + Floating PiP Local User */
-            <div className="relative w-full h-full flex items-center justify-center overflow-hidden rounded-3xl">
-              {/* Full Stage Remote Participant */}
-              <div className="w-full h-full">
-                {(() => {
-                  const p = remoteList[0];
-                  const u = p.user || {};
-                  const participantRole = u.role || (u.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT');
-                  return (
-                    <ParticipantVideoTile
-                      stream={p.stream}
-                      name={u.name || 'Participant'}
-                      photo={u.profilePhoto}
-                      isLocal={false}
-                      role={participantRole}
-                      isAudioMuted={!p.audioEnabled}
-                      isVideoMuted={!p.videoEnabled}
-                      isScreenSharing={p.isScreenSharing}
-                      isHandRaised={u.isHandRaised}
-                      handRaisedOrder={handRaisedOrderMap.get(p.socketId)}
-                      activeReaction={participantReactions?.get(p.socketId)?.reaction}
-                      isPinned={false}
-                      onPin={() => setPinnedSocketId(p.socketId)}
-                      networkQuality={remoteQualityMap?.get(p.socketId)}
-                    />
-                  );
-                })()}
-              </div>
-
-              {/* Google Meet Floating Picture-in-Picture Tile (Bottom Right) */}
-              <div className="absolute bottom-4 right-4 w-52 sm:w-64 md:w-72 aspect-video z-20 shadow-2xl rounded-3xl overflow-hidden hover:scale-105 transition-transform duration-200 cursor-pointer">
-                <ParticipantVideoTile
-                  stream={localStream}
-                  name={displayName}
-                  photo={user?.profilePhoto}
-                  isLocal={true}
-                  isPip={true}
-                  role={role}
-                  isAudioMuted={isAudioMuted}
-                  isVideoMuted={isVideoMuted}
-                  isScreenSharing={isScreenSharing}
-                  isHandRaised={isHandRaised}
-                  handRaisedOrder={handRaisedOrderMap.get('local')}
-                  activeReaction={participantReactions?.get('local')?.reaction}
-                  isPinned={false}
-                  onPin={() => setPinnedSocketId('local')}
-                  networkQuality={networkQuality}
-                />
-              </div>
-            </div>
           ) : (
-            <div className={`grid gap-3 sm:gap-4 w-full h-full mx-auto auto-rows-fr ${getGridClass()}`}>
-              {/* Local Participant Tile ("You") */}
-              <ParticipantVideoTile
-                stream={localStream}
-                name={displayName}
-                photo={user?.profilePhoto}
-                isLocal={true}
-                role={role}
-                isAudioMuted={isAudioMuted}
-                isVideoMuted={isVideoMuted}
-                isScreenSharing={isScreenSharing}
-                isHandRaised={isHandRaised}
-                handRaisedOrder={handRaisedOrderMap.get('local')}
-                activeReaction={participantReactions?.get('local')?.reaction}
-                isPinned={pinnedSocketId === 'local'}
-                onPin={() => setPinnedSocketId(pinnedSocketId === 'local' ? null : 'local')}
-                networkQuality={networkQuality}
-              />
-
-              {/* Remote Participants Tiles (Real WebRTC streams) */}
-              {remoteList.map((p) => {
-                const u = p.user || {};
-                const participantRole = u.role || (u.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT');
-
-                return (
-                  <ParticipantVideoTile
-                    key={p.socketId}
-                    stream={p.stream}
-                    name={u.name || 'Participant'}
-                    photo={u.profilePhoto}
-                    isLocal={false}
-                    role={participantRole}
-                    isAudioMuted={!p.audioEnabled}
-                    isVideoMuted={!p.videoEnabled}
-                    isScreenSharing={p.isScreenSharing}
-                    isHandRaised={u.isHandRaised}
-                    handRaisedOrder={handRaisedOrderMap.get(p.socketId)}
-                    activeReaction={participantReactions?.get(p.socketId)?.reaction}
-                    isPinned={pinnedSocketId === p.socketId}
-                    onPin={() => setPinnedSocketId(pinnedSocketId === p.socketId ? null : p.socketId)}
-                    networkQuality={remoteQualityMap?.get(p.socketId)}
-                  />
-                );
-              })}
-            </div>
+            <ParticipantGrid
+              localParticipant={localParticipant}
+              remoteList={remoteList}
+              pinnedSocketId={pinnedSocketId}
+              onPin={setPinnedSocketId}
+              handRaisedOrderMap={handRaisedOrderMap}
+              participantReactions={participantReactions}
+              networkQuality={networkQuality}
+              remoteQualityMap={remoteQualityMap}
+            />
           )}
         </main>
 

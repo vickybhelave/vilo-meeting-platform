@@ -1,5 +1,6 @@
 import { logger } from '../utils/logger.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
+import User, { inMemoryUsers } from '../models/User.js';
 import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
 import { createNotification, setNotificationSocketIO } from '../services/notificationService.js';
@@ -434,17 +435,74 @@ export const initializeSockets = (io) => {
         return;
       }
 
+      // Resolve profile photo from user payload or MongoDB / memory
+      let resolvedProfilePhoto =
+        user?.profilePhoto ||
+        user?.photoURL ||
+        user?.photo ||
+        user?.picture ||
+        user?.avatar ||
+        '';
+
+      if (!resolvedProfilePhoto && (userId || user?.email || user?.name)) {
+        try {
+          const { connected } = getDbStatus();
+          if (connected) {
+            const queryConditions = [];
+            if (userId && !userId.startsWith('user-') && !userId.startsWith('sess_')) {
+              queryConditions.push({ firebaseUid: userId });
+            }
+            if (user?.email) {
+              queryConditions.push({ email: user.email.toLowerCase() });
+            }
+            if (user?.name && user.name.trim()) {
+              queryConditions.push({ name: new RegExp(`^${user.name.trim()}$`, 'i') });
+            }
+            if (queryConditions.length > 0) {
+              const dbUser = await User.findOne({ $or: queryConditions }).lean();
+              if (dbUser?.profilePhoto) {
+                resolvedProfilePhoto = dbUser.profilePhoto;
+              }
+            }
+          } else {
+            for (const memUser of inMemoryUsers.values()) {
+              if (
+                (userId && memUser.firebaseUid === userId) ||
+                (user?.email && memUser.email?.toLowerCase() === user.email.toLowerCase()) ||
+                (user?.name && memUser.name?.toLowerCase() === user.name.toLowerCase())
+              ) {
+                if (memUser.profilePhoto) {
+                  resolvedProfilePhoto = memUser.profilePhoto;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (dbErr) {
+          logger.warn(`[Socket] Profile photo lookup warning: ${dbErr.message}`);
+        }
+      }
+
+      const enrichedUser = {
+        ...user,
+        profilePhoto: resolvedProfilePhoto,
+        photoURL: resolvedProfilePhoto,
+        photo: resolvedProfilePhoto,
+      };
+
       // Check Waiting Room
       // If waiting room is enabled and user is NOT host or co-host, place in waiting queue
       if (roomState.waitingRoomEnabled && !canModerate(authoritativeRole)) {
         const waitingEntry = {
           socketId: socket.id,
           user: {
-            ...user,
+            ...enrichedUser,
             userId,
             name: user?.name || 'Participant',
             email: user?.email || '',
-            profilePhoto: user?.profilePhoto || '',
+            profilePhoto: resolvedProfilePhoto,
+            photoURL: resolvedProfilePhoto,
+            photo: resolvedProfilePhoto,
           },
           requestedAt: new Date().toISOString(),
         };
@@ -479,7 +537,7 @@ export const initializeSockets = (io) => {
       }
 
       // Directly Admit into Live Room
-      await admitUserToLiveRoom(socket, canonicalId, user, authoritativeRole, meeting, roomState, callback, meetingId);
+      await admitUserToLiveRoom(socket, canonicalId, enrichedUser, authoritativeRole, meeting, roomState, callback, meetingId);
     });
 
     /**
@@ -494,25 +552,28 @@ export const initializeSockets = (io) => {
 
       const userId = user?.userId || user?.firebaseUid || sock.id;
 
-      // Extract existing participants
-      const existingUsers = [];
-      roomState.participants.forEach((userData, existingSocketId) => {
-        existingUsers.push({
-          socketId: existingSocketId,
-          user: userData,
-        });
-      });
-
       const sessionId = user?.sessionId || `sess_${sock.id}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const nowTs = Date.now();
 
-      // Prevent duplicate participant entries when the same user reconnects
+      // 1. Prevent duplicate participant entries when the same user reconnects: clean up prior socket
       for (const [existingSocketId, existingParticipant] of roomState.participants.entries()) {
         const isSameUser = (userId && existingParticipant.userId === userId) ||
                            (sessionId && existingParticipant.sessionId === sessionId);
         if (isSameUser && existingSocketId !== sock.id) {
-          logger.info(`[Presence] Reconnect detected for user ${existingParticipant.name}. Removing prior socket ${existingSocketId}`);
+          logger.info(`[Presence] Reconnect detected for user ${existingParticipant.name}. Evicting prior socket ${existingSocketId}`);
           roomState.participants.delete(existingSocketId);
+
+          // Broadcast user-left for the old socket so existing peers remove it immediately
+          const staleLeavePayload = {
+            socketId: existingSocketId,
+            eventId: `leave_stale_${existingSocketId}_${nowTs}`,
+            participantName: existingParticipant.name,
+            user: existingParticipant,
+            timestamp: nowTs,
+          };
+          sock.to(roomKey).emit('user-left', staleLeavePayload);
+          sock.to(roomKey).emit('participant:left', staleLeavePayload);
+
           const oldSock = io.sockets.sockets.get(existingSocketId);
           if (oldSock && oldSock.id !== sock.id) {
             oldSock.leave(roomKey);
@@ -525,12 +586,38 @@ export const initializeSockets = (io) => {
         }
       }
 
+      // 2. Extract existing participants (strictly excluding joining socket and deduplicating by unique userId)
+      const existingUsers = [];
+      const seenExistingUserIds = new Set();
+      roomState.participants.forEach((userData, existingSocketId) => {
+        if (existingSocketId === sock.id) return;
+        const existingUid = userData.userId || userData.id;
+        if (existingUid && existingUid === userId) return;
+        if (existingUid && seenExistingUserIds.has(existingUid)) return;
+        if (existingUid) seenExistingUserIds.add(existingUid);
+
+        existingUsers.push({
+          socketId: existingSocketId,
+          user: userData,
+        });
+      });
+
+      const resolvedPhoto =
+        user?.profilePhoto ||
+        user?.photoURL ||
+        user?.photo ||
+        user?.picture ||
+        user?.avatar ||
+        '';
+
       const participantData = {
         socketId: sock.id,
         userId,
         name: user?.name || 'Participant',
         email: user?.email || '',
-        profilePhoto: user?.profilePhoto || '',
+        profilePhoto: resolvedPhoto,
+        photoURL: resolvedPhoto,
+        photo: resolvedPhoto,
         role,
         audioEnabled: user?.audioEnabled !== false,
         videoEnabled: user?.videoEnabled !== false,

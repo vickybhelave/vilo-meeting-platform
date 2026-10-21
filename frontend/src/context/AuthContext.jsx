@@ -29,16 +29,27 @@ export const AuthProvider = ({ children }) => {
       if (firebaseUser) {
         try {
           const idToken = await firebaseUser.getIdToken();
+          const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
           const clientProfile = {
             uid: firebaseUser.uid,
+            firebaseUid: firebaseUser.uid,
             name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
             email: firebaseUser.email,
-            profilePhoto: firebaseUser.photoURL || '',
+            profilePhoto: photo,
+            photoURL: photo,
+            photo,
           };
 
           // Sync user with backend API
           const syncResult = await authService.loginWithGoogleToken(idToken, clientProfile);
-          const syncedUser = syncResult.user || clientProfile;
+          const rawUser = syncResult?.user || syncResult?.data?.user || clientProfile;
+          const userPhoto = rawUser.profilePhoto || rawUser.photoURL || rawUser.photo || photo;
+          const syncedUser = {
+            ...rawUser,
+            profilePhoto: userPhoto,
+            photoURL: userPhoto,
+            photo: userPhoto,
+          };
 
           localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
           localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(syncedUser));
@@ -48,11 +59,15 @@ export const AuthProvider = ({ children }) => {
         } catch (err) {
           console.warn('Firebase user sync notice:', err);
           // If backend sync failed, still use verified Firebase client profile
+          const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
           const clientProfile = {
             uid: firebaseUser.uid,
+            firebaseUid: firebaseUser.uid,
             name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
             email: firebaseUser.email,
-            profilePhoto: firebaseUser.photoURL || '',
+            profilePhoto: photo,
+            photoURL: photo,
+            photo,
           };
           const idToken = await firebaseUser.getIdToken();
           localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
@@ -86,11 +101,24 @@ export const AuthProvider = ({ children }) => {
       const { idToken, user: firebaseUser } = await signInWithGoogle();
 
       // Step 2: Exchange ID token with backend
-      let syncedUser = firebaseUser;
+      const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
+      let syncedUser = {
+        ...firebaseUser,
+        profilePhoto: photo,
+        photoURL: photo,
+        photo,
+      };
       try {
         const syncResult = await authService.loginWithGoogleToken(idToken, firebaseUser);
-        if (syncResult?.user) {
-          syncedUser = syncResult.user;
+        const rawUser = syncResult?.user || syncResult?.data?.user;
+        if (rawUser) {
+          const userPhoto = rawUser.profilePhoto || rawUser.photoURL || rawUser.photo || photo;
+          syncedUser = {
+            ...rawUser,
+            profilePhoto: userPhoto,
+            photoURL: userPhoto,
+            photo: userPhoto,
+          };
         }
       } catch (backendErr) {
         console.warn('Backend sync warning:', backendErr);
