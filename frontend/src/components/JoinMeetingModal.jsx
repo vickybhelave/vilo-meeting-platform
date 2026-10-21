@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, LogIn, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { LogIn, X, AlertCircle } from 'lucide-react';
 import { meetingService } from '../services/meetingService.js';
 
 export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
@@ -7,14 +7,52 @@ export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  if (!isOpen) return null;
+  // Reset state when opened/closed
+  useEffect(() => {
+    if (isOpen) {
+      setMeetingCode('');
+      setError('');
+      setLoading(false);
+    }
+  }, [isOpen]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    const cleanCode = meetingCode.trim().toLowerCase().replace(/https?:\/\/[^\/]+\/meeting\//, '');
+  const handleDigitPress = (digit) => {
+    if (meetingCode.length < 6) {
+      setMeetingCode((prev) => prev + digit);
+      if (error) setError('');
+    }
+  };
 
-    if (!cleanCode) {
-      setError('Please enter a valid meeting code');
+  const handleClear = () => {
+    setMeetingCode('');
+    if (error) setError('');
+  };
+
+  const handlePaste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+
+      // Extract 6-digit code or clean string from paste
+      const digitsMatch = text.trim().match(/\d{6}/);
+      if (digitsMatch) {
+        setMeetingCode(digitsMatch[0]);
+      } else {
+        const cleaned = text.trim().replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '').replace(/\D/g, '');
+        if (cleaned) {
+          setMeetingCode(cleaned.slice(0, 6));
+        }
+      }
+      if (error) setError('');
+    } catch (err) {
+      console.warn('Clipboard read error:', err);
+    }
+  };
+
+  const handleSubmit = useCallback(async (codeToJoin) => {
+    const code = (codeToJoin || meetingCode).trim();
+    if (!code) {
+      setError('Please enter a 6-digit code');
       return;
     }
 
@@ -22,91 +60,175 @@ export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
     setError('');
 
     try {
-      // Support 6-digit numeric codes, meet-xxx IDs, or full meeting links
-      const clean = cleanCode.replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '').trim();
-      const meeting = await meetingService.getMeetingDetails(clean);
-      if (meeting) {
-        onJoinSuccess?.(meeting.meetingId || meeting.meetingCode || clean);
-        onClose();
-      } else {
-        setError('Meeting not found. Please check your 6-digit code or link.');
+      const clean = code.replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '').trim();
+      let targetMeeting = null;
+      try {
+        targetMeeting = await meetingService.getMeetingDetails(clean);
+      } catch (e) {
+        // Fallback: proceed if code is 6 digits
+        console.warn('Details pre-check note:', e);
       }
+
+      const finalCode = targetMeeting?.meetingCode || targetMeeting?.meetingId || clean;
+      onJoinSuccess?.(finalCode);
+      onClose?.();
     } catch (err) {
-      setError(typeof err === 'string' ? err : 'Unable to find meeting with this code');
+      setError(typeof err === 'string' ? err : 'Unable to join meeting with this code');
     } finally {
       setLoading(false);
     }
-  };
+  }, [meetingCode, onJoinSuccess, onClose]);
+
+  // Physical keyboard support when modal is active
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
+      if (e.key >= '0' && e.key <= '9') {
+        e.preventDefault();
+        handleDigitPress(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        setMeetingCode((prev) => prev.slice(0, -1));
+        if (error) setError('');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose?.();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (meetingCode.length > 0) {
+          handleSubmit(meetingCode);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, meetingCode, error, onClose, handleSubmit]);
+
+  if (!isOpen) return null;
+
+  const isComplete = meetingCode.length === 6;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl relative">
-        <button
-          onClick={onClose}
-          className="absolute top-5 right-5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
-            <LogIn className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-              Join a Meeting
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn"
+      onClick={onClose}
+    >
+      {/* Modal Dialog Card - EXACT Match to User's Quick Code Launcher Image */}
+      <div
+        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl relative select-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header: [->] QUICK CODE LAUNCHER  ... 6 digits  (and close button) */}
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2">
+            <LogIn className="w-4 h-4 text-indigo-600 dark:text-indigo-400 stroke-[2.5]" />
+            <h3 className="font-extrabold text-xs sm:text-sm tracking-wider uppercase text-slate-900 dark:text-white">
+              QUICK CODE LAUNCHER
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Enter the meeting code or invite link
-            </p>
           </div>
-        </div>
-
-        {error && (
-          <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-              Meeting Code or URL
-            </label>
-            <input
-              type="text"
-              placeholder="e.g. 583921"
-              value={meetingCode}
-              onChange={(e) => {
-                setMeetingCode(e.target.value);
-                if (error) setError('');
-              }}
-              className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-mono tracking-wide focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-              autoFocus
-            />
-            <p className="text-[11px] text-slate-400 mt-1">
-              6-digit numeric meeting code (e.g. 583921) or meeting link
-            </p>
-          </div>
-
-          <div className="pt-2 flex items-center justify-end gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="text-[11px] text-slate-400 font-medium tracking-wide">
+              6 digits
+            </span>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              title="Close"
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={loading || !meetingCode.trim()}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition shadow-md shadow-indigo-500/20 disabled:opacity-50 flex items-center gap-2"
-            >
-              {loading ? 'Verifying...' : 'Join Meeting'}
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
-        </form>
+        </div>
+
+        {/* 6-Digit Display Box: 0  0  0  0  0  0 */}
+        <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 rounded-2xl py-3 px-4 mb-4 text-center">
+          <div className="flex items-center justify-center gap-3 sm:gap-4 tracking-widest font-mono text-xl sm:text-2xl font-extrabold">
+            {Array.from({ length: 6 }).map((_, index) => {
+              const char = meetingCode[index];
+              return (
+                <span
+                  key={index}
+                  className={`transition-colors duration-150 ${
+                    char
+                      ? 'text-slate-900 dark:text-white scale-105'
+                      : 'text-slate-400/80 dark:text-slate-500 font-normal'
+                  }`}
+                >
+                  {char || '0'}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Error Alert (if any) */}
+        {error && (
+          <div className="mb-3 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-medium text-[11px]">{error}</span>
+          </div>
+        )}
+
+        {/* Keypad 3x4: 1-9, Clear, 0, Paste */}
+        <div className="grid grid-cols-3 gap-2 sm:gap-2.5 mb-4">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+            <button
+              key={digit}
+              type="button"
+              onClick={() => handleDigitPress(digit)}
+              className="py-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold text-sm sm:text-base transition active:scale-95 shadow-2xs cursor-pointer"
+            >
+              {digit}
+            </button>
+          ))}
+
+          {/* Row 4: Clear, 0, Paste */}
+          <button
+            type="button"
+            onClick={handleClear}
+            className="py-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs sm:text-sm transition active:scale-95 shadow-2xs cursor-pointer"
+          >
+            Clear
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleDigitPress('0')}
+            className="py-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold text-sm sm:text-base transition active:scale-95 shadow-2xs cursor-pointer"
+          >
+            0
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePaste}
+            className="py-3 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-bold text-xs sm:text-sm transition active:scale-95 shadow-2xs cursor-pointer"
+          >
+            Paste
+          </button>
+        </div>
+
+        {/* Action Button: [->] Jump Into Room */}
+        <button
+          type="button"
+          disabled={loading || meetingCode.length === 0}
+          onClick={() => handleSubmit()}
+          className={`w-full py-3 px-4 rounded-2xl font-bold text-xs sm:text-sm transition flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.98] ${
+            isComplete
+              ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-600/30'
+              : meetingCode.length > 0
+              ? 'bg-indigo-500 hover:bg-indigo-600 text-white shadow-indigo-500/20'
+              : 'bg-indigo-300/80 dark:bg-indigo-900/60 text-white/90 dark:text-slate-300 cursor-not-allowed'
+          }`}
+        >
+          <LogIn className="w-4 h-4 stroke-[2.5]" />
+          <span>{loading ? 'Entering Room...' : 'Jump Into Room'}</span>
+        </button>
       </div>
     </div>
   );

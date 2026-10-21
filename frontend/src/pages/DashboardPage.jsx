@@ -64,7 +64,7 @@ export const DashboardPage = () => {
   const [viewStyle, setViewStyle] = useState('timeline'); // 'timeline' | 'grid'
   const [filterQuery, setFilterQuery] = useState('');
 
-  // Inline Quick-Join state
+  // Quick-Join state for Card 2
   const [inlineCode, setInlineCode] = useState('');
   const [inlineError, setInlineError] = useState('');
   const [joiningInline, setJoiningInline] = useState(false);
@@ -179,7 +179,7 @@ export const DashboardPage = () => {
       const cleaned = text.trim().replace(/\s+/g, '').replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '');
       if (cleaned) {
         setInlineCode(cleaned);
-        setInlineError('');
+        if (inlineError) setInlineError('');
       }
     } catch (err) {
       console.warn('Clipboard read error:', err);
@@ -564,11 +564,9 @@ export const DashboardPage = () => {
         />
       </section>
 
-      {/* 6. MAIN WORKSPACE: STUDIO TIMELINE & POWER TOOLS */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Meeting Studio Hub (8 Columns) */}
-        <div className="lg:col-span-8 space-y-4">
-          {/* Segmented Filter Control & View Switcher */}
+      {/* 6. MAIN WORKSPACE: MEETINGS TIMELINE */}
+      <div className="space-y-4">
+        {/* Segmented Filter Control & View Switcher */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 rounded-2xl shadow-xs">
             {/* Segmented Tabs */}
             <div className="flex items-center gap-1 overflow-x-auto p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
@@ -895,232 +893,6 @@ export const DashboardPage = () => {
               ))}
             </div>
           )}
-        </div>
-
-        {/* Right Column: Quick 6-Digit Launcher, Invitations, & AI Transcripts (4 Columns) */}
-        <div className="lg:col-span-4 space-y-5">
-          {/* Section 1: Quick 6-Digit Code Dial / Joiner Card */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                <LogIn className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Quick Code Launcher</span>
-              </h3>
-              <span className="text-[10px] text-slate-400">6 digits</span>
-            </div>
-
-            <div className="space-y-2">
-              <div className="relative">
-                <input
-                  type="text"
-                  maxLength={6}
-                  value={inlineCode}
-                  onChange={(e) => {
-                    const val = e.target.value.replace(/\D/g, '');
-                    setInlineCode(val);
-                    if (inlineError) setInlineError('');
-                  }}
-                  placeholder="000000"
-                  className="w-full text-center text-lg tracking-[0.35em] font-mono font-extrabold py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                />
-              </div>
-
-              {/* Quick Dial Pad (0-9, Clear, Paste) */}
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
-                  <button
-                    key={digit}
-                    type="button"
-                    onClick={() => {
-                      if (inlineCode.length < 6) {
-                        setInlineCode((prev) => prev + digit);
-                        if (inlineError) setInlineError('');
-                      }
-                    }}
-                    className="py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-mono font-bold text-xs transition cursor-pointer"
-                  >
-                    {digit}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setInlineCode('')}
-                  className="py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 text-[10px] font-bold transition cursor-pointer"
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (inlineCode.length < 6) {
-                      setInlineCode((prev) => prev + '0');
-                      if (inlineError) setInlineError('');
-                    }
-                  }}
-                  className="py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-mono font-bold text-xs transition cursor-pointer"
-                >
-                  0
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePasteCode}
-                  className="py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 text-[10px] font-bold transition cursor-pointer"
-                >
-                  Paste
-                </button>
-              </div>
-
-              <button
-                type="button"
-                disabled={joiningInline || !inlineCode.trim()}
-                onClick={handleInlineJoinSubmit}
-                className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-bold text-xs transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer mt-1"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Jump Into Room</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Section 2: Pending Invitations Tray */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Invitations</span>
-              </h3>
-              <span className="text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.2 rounded">
-                {pendingInvites.length}
-              </span>
-            </div>
-
-            {pendingInvites.length === 0 ? (
-              <p className="text-xs text-slate-400 py-3 text-center">
-                No pending meeting invitations.
-              </p>
-            ) : (
-              <div className="space-y-2.5 pt-1">
-                {pendingInvites.slice(0, 3).map((inv) => (
-                  <div
-                    key={inv._id}
-                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-xs space-y-2"
-                  >
-                    <div>
-                      <h4 className="font-bold text-slate-900 dark:text-white truncate">
-                        {inv.meeting?.title || 'Meeting Invitation'}
-                      </h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        From {inv.sender?.name || 'Host'} · {formatDate(inv.meeting?.scheduledDate || inv.createdAt)}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={respondingInviteId === inv._id}
-                        onClick={() => handleInviteResponse(inv._id, 'accepted')}
-                        className="flex-1 py-1 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
-                      >
-                        Accept
-                      </button>
-                      <button
-                        type="button"
-                        disabled={respondingInviteId === inv._id}
-                        onClick={() => handleInviteResponse(inv._id, 'declined')}
-                        className="py-1 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold text-[11px] hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-50"
-                      >
-                        Decline
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Section 3: AI Transcripts & Summaries Card */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-violet-500" />
-                <span>AI Meeting Notes</span>
-              </h3>
-              <Link
-                to="/history"
-                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
-              >
-                All History
-              </Link>
-            </div>
-
-            {recordedMeetings.length === 0 ? (
-              <p className="text-xs text-slate-400 py-3 text-center">
-                Transcripts and AI summaries will appear here after live sessions.
-              </p>
-            ) : (
-              <div className="space-y-2 pt-1">
-                {recordedMeetings.map((item) => (
-                  <div
-                    key={item._id || item.meetingId}
-                    onClick={() => setDetailsMeeting(item)}
-                    className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-xs space-y-0.5 hover:border-violet-400/50 transition cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-slate-900 dark:text-white truncate max-w-[170px]">
-                        {item.title}
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                    </div>
-                    <p className="text-[10px] text-slate-400">
-                      {formatDate(item.startTime || item.scheduledDate)} · Code: {item.meetingCode}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Section 4: Quick Navigation Hub */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-xs">
-            <div className="space-y-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => navigate('/calendar')}
-                className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>Calendar Schedule</span>
-                </div>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate('/history')}
-                className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <FileText className="w-3.5 h-3.5 text-violet-500" />
-                  <span>Meeting History & Recordings</span>
-                </div>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
-                className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold transition cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <Shield className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Audio & Video Settings</span>
-                </div>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-              </button>
-            </div>
-          </div>
-        </div>
       </div>
 
       {/* Global Modals for Details and Editing */}
