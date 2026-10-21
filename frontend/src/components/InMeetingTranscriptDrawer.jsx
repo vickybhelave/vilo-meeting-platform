@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { meetingService } from '../services/meetingService.js';
 import { formatTime } from '../utils/dateFormatter.js';
+import { downloadMeetingReportPdf } from '../utils/meetingReportPdf.js';
 
 export const InMeetingTranscriptDrawer = ({
   isOpen,
@@ -29,9 +30,14 @@ export const InMeetingTranscriptDrawer = ({
   transcripts = [],
   interimText = '',
   transcriptionError = '',
+  chatMessages = [],
+  participants = [],
+  durationFormatted = '',
+  hostName = 'Host',
   onStartTranscription,
   onStopTranscription,
   onClearTranscripts,
+  onAiSummaryUpdate,
 }) => {
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -48,17 +54,21 @@ export const InMeetingTranscriptDrawer = ({
     setTimeout(() => setCopiedTranscript(false), 2000);
   };
 
+  const handleDownloadPdf = () => {
+    downloadMeetingReportPdf({
+      meeting: { title: meetingTitle, meetingCode: meetingId },
+      transcripts,
+      aiSummary,
+      chatMessages,
+      participants,
+      durationFormatted,
+      hostName,
+    });
+  };
+
   const handleDownloadTranscript = () => {
-    const text = transcripts.map((t) => `[${formatTime(t.timestamp)}] ${t.speaker}: ${t.text}`).join('\n');
-    const blob = new Blob([text], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Transcript_${meetingTitle.replace(/\s+/g, '_')}_${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // Primary download is high quality PDF report
+    handleDownloadPdf();
   };
 
   const handleGenerateSummary = async () => {
@@ -74,17 +84,28 @@ export const InMeetingTranscriptDrawer = ({
       const combinedText = transcripts.map((t) => `${t.speaker}: ${t.text}`).join('\n');
       const res = await meetingService.generateAiSummary(meetingId, combinedText);
 
-      if (res?.data?.success && res.data.data?.aiSummary) {
-        setAiSummary(res.data.data.aiSummary);
+      // Standardize response payload (api interceptor unwraps response.data directly)
+      const payload = res?.data?.success !== undefined ? res.data : res;
+      const summaryObj =
+        payload?.data?.aiSummary ||
+        payload?.aiSummary ||
+        (payload?.summary ? payload : null);
+
+      if (payload?.success && summaryObj) {
+        setAiSummary(summaryObj);
+        onAiSummaryUpdate?.(summaryObj);
         setActiveTab('summary');
-      } else if (res?.data?.configured === false || res?.data?.message) {
-        setAiError(res.data.message || 'AI service is not configured. Please set the GEMINI_API_KEY environment variable in your server configuration.');
+      } else if (payload?.message) {
+        setAiError(payload.message);
       } else {
-        setAiError(res?.data?.message || 'Failed to generate AI summary.');
+        setAiError('Unable to generate summary from transcript.');
       }
     } catch (err) {
       console.error('AI summary error:', err);
-      const msg = err.response?.data?.message || err.message || 'Unable to connect to AI summarization service.';
+      const msg =
+        typeof err === 'string'
+          ? err
+          : err?.response?.data?.message || err?.message || 'Unable to connect to AI summarization service.';
       setAiError(msg);
     } finally {
       setGeneratingAi(false);
@@ -186,22 +207,23 @@ export const InMeetingTranscriptDrawer = ({
               )}
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               {transcripts.length > 0 && (
                 <>
                   <button
                     onClick={handleCopyTranscript}
                     className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
-                    title="Copy transcript"
+                    title="Copy transcript to clipboard"
                   >
                     {copiedTranscript ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                   </button>
                   <button
-                    onClick={handleDownloadTranscript}
-                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer"
-                    title="Download transcript file"
+                    onClick={handleDownloadPdf}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-600 dark:text-indigo-400 font-bold text-xs shadow-xs transition cursor-pointer border border-indigo-200/80 dark:border-indigo-800/60"
+                    title="Download complete conversation as professional PDF"
                   >
                     <Download className="w-3.5 h-3.5" />
+                    <span>Download PDF</span>
                   </button>
                 </>
               )}
@@ -366,11 +388,18 @@ export const InMeetingTranscriptDrawer = ({
                 </div>
               )}
 
-              <div className="pt-2">
+              <div className="pt-2 flex flex-col sm:flex-row gap-2">
+                <button
+                  onClick={handleDownloadPdf}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm transition cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Full PDF Report</span>
+                </button>
                 <button
                   onClick={handleGenerateSummary}
                   disabled={generatingAi}
-                  className="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer flex items-center justify-center gap-1.5"
+                  className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${generatingAi ? 'animate-spin' : ''}`} />
                   <span>Regenerate Summary</span>

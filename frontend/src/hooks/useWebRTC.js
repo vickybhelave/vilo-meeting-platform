@@ -563,13 +563,16 @@ export const useWebRTC = () => {
   }, [activeMeetingId]);
 
   /**
-   * Send floating reaction
+   * Send floating reaction (supports single emoji reaction and double-tap burst)
    */
-  const sendReaction = useCallback((reaction) => {
+  const sendReaction = useCallback((reaction, isBurst = false, burstCount = 12) => {
     if (socketRef.current) {
       socketRef.current.emit('send-reaction', {
         meetingId: activeMeetingId,
         reaction,
+        emoji: reaction,
+        isBurst: Boolean(isBurst),
+        burstCount: isBurst ? burstCount : 1,
       });
     }
   }, [activeMeetingId]);
@@ -953,28 +956,68 @@ export const useWebRTC = () => {
     socket.on('hand:raised', (data) => handleHandEvent({ ...data, isHandRaised: true }));
     socket.on('hand:lowered', (data) => handleHandEvent({ ...data, isHandRaised: false }));
 
-    // 10. Reactions
-    socket.on('receive-reaction', ({ reaction, userName, id, socketId }) => {
-      setFloatingReactions((prev) => [...prev, { id, reaction, userName }]);
+    // 10. Reactions (Real-time synchronization for single emojis & bursts)
+    socket.on('receive-reaction', (payload) => {
+      const {
+        reaction,
+        emoji,
+        userName,
+        id,
+        eventId,
+        socketId,
+        participantId,
+        timestamp,
+        isBurst,
+        burstCount,
+      } = payload || {};
+
+      const reactionEmoji = emoji || reaction;
+      if (!reactionEmoji) return;
+
+      const reactionId = eventId || id || `react_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      setFloatingReactions((prev) => {
+        // Prevent duplicate processing of the same event ID
+        if (prev.some((r) => (r.eventId || r.id) === reactionId)) return prev;
+
+        const newEntry = {
+          id: reactionId,
+          eventId: reactionId,
+          reaction: reactionEmoji,
+          emoji: reactionEmoji,
+          userName: userName || 'Participant',
+          socketId,
+          participantId: participantId || socketId,
+          timestamp: timestamp || Date.now(),
+          isBurst: Boolean(isBurst),
+          burstCount: isBurst ? (burstCount || 12) : 1,
+        };
+
+        // Maintain bounded queue to avoid unbounded growth
+        return [...prev.slice(-39), newEntry];
+      });
+
       if (socketId) {
         setParticipantReactions((prev) => {
           const next = new Map(prev);
-          next.set(socketId, { reaction, id });
+          next.set(socketId, { reaction: reactionEmoji, id: reactionId });
           return next;
         });
       }
+
+      // Safe fallback cleanup (ensures reactions finish their entire upward flight before state eviction)
       setTimeout(() => {
-        setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+        setFloatingReactions((prev) => prev.filter((r) => (r.eventId || r.id) !== reactionId));
         if (socketId) {
           setParticipantReactions((prev) => {
             const next = new Map(prev);
-            if (next.get(socketId)?.id === id) {
+            if (next.get(socketId)?.id === reactionId) {
               next.delete(socketId);
             }
             return next;
           });
         }
-      }, 3500);
+      }, isBurst ? 6000 : 5200);
     });
 
     // 10b. Host Hand Raised Notification

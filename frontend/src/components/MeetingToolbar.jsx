@@ -95,7 +95,62 @@ export const MeetingToolbar = ({
     return `${pad(mins)}:${pad(secs)}`;
   };
 
-  const emojiList = ['👍', '❤️', '😂', '👏', '😮', '🎉', '🙌'];
+  const emojiList = ['❤️', '😂', '😍', '👏', '🔥', '🎉', '👍', '😮'];
+
+  const lastEmojiTapRef = useRef({ time: 0, emoji: null });
+  const lastToolbarTapRef = useRef(0);
+  const burstCooldownRef = useRef(0);
+
+  const handleEmojiClick = (e, emoji) => {
+    e.stopPropagation();
+    const now = Date.now();
+    const timeSinceLast = now - lastEmojiTapRef.current.time;
+
+    // Detect double-tap on the same emoji within 380ms
+    if (lastEmojiTapRef.current.emoji === emoji && timeSinceLast < 380) {
+      if (now - burstCooldownRef.current > 400) {
+        burstCooldownRef.current = now;
+        if (onSendReaction) onSendReaction(emoji, true, 12);
+        if (navigator.vibrate) navigator.vibrate([40, 30, 40]);
+      }
+      lastEmojiTapRef.current = { time: 0, emoji: null };
+    } else {
+      // Single tap reaction
+      lastEmojiTapRef.current = { time: now, emoji };
+      if (onSendReaction) onSendReaction(emoji, false, 1);
+      if (navigator.vibrate) navigator.vibrate(20);
+    }
+  };
+
+  const handleEmojiDoubleClick = (e, emoji) => {
+    e.stopPropagation();
+    const now = Date.now();
+    if (now - burstCooldownRef.current > 400) {
+      burstCooldownRef.current = now;
+      if (onSendReaction) onSendReaction(emoji, true, 12);
+      if (navigator.vibrate) navigator.vibrate([40, 30, 40]);
+    }
+    lastEmojiTapRef.current = { time: 0, emoji: null };
+  };
+
+  const handleToolbarReactionButton = (e) => {
+    const now = Date.now();
+    const timeSinceLast = now - lastToolbarTapRef.current;
+
+    // Detect double-tap on the toolbar reaction button itself
+    if (timeSinceLast < 380) {
+      if (now - burstCooldownRef.current > 400) {
+        burstCooldownRef.current = now;
+        if (onSendReaction) onSendReaction('❤️', true, 12);
+        if (navigator.vibrate) navigator.vibrate([50, 40, 50]);
+      }
+      lastToolbarTapRef.current = 0;
+      setReactionsOpen(false);
+    } else {
+      lastToolbarTapRef.current = now;
+      setReactionsOpen((prev) => !prev);
+    }
+  };
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -190,32 +245,52 @@ export const MeetingToolbar = ({
         <div className="relative" ref={reactionsRef}>
           <button
             type="button"
-            onClick={() => setReactionsOpen(!reactionsOpen)}
-            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+            onClick={handleToolbarReactionButton}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              if (onSendReaction) onSendReaction('❤️', true, 12);
+            }}
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
               reactionsOpen || reactionsDrawerOpen
                 ? 'bg-[#a8c7fa] text-[#041e49]'
                 : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
             }`}
-            title="Send a reaction"
+            title="Send a reaction (Double-tap for burst ❤️)"
           >
             <Smile className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
 
           {reactionsOpen && (
-            <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 bg-[#28292a] border border-white/10 rounded-full px-3 py-1.5 shadow-2xl flex items-center gap-2 z-50 animate-fadeIn">
+            <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 bg-[#202124]/95 backdrop-blur-xl border border-white/10 rounded-full px-2.5 sm:px-3 py-1.5 shadow-2xl flex items-center gap-1 sm:gap-1.5 z-50 animate-fadeIn">
               {emojiList.map((emoji) => (
                 <button
                   key={emoji}
                   type="button"
-                  onClick={() => {
-                    onSendReaction(emoji);
-                    setReactionsOpen(false);
-                  }}
-                  className="w-8 h-8 rounded-full hover:bg-white/10 text-lg flex items-center justify-center hover:scale-125 transition-transform cursor-pointer"
+                  onClick={(e) => handleEmojiClick(e, emoji)}
+                  onDoubleClick={(e) => handleEmojiDoubleClick(e, emoji)}
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full hover:bg-white/10 active:scale-90 text-lg sm:text-xl flex items-center justify-center hover:scale-125 transition-transform duration-150 cursor-pointer"
+                  title={`${emoji} (Double-tap for burst!)`}
                 >
-                  {emoji}
+                  <span className="select-none pointer-events-none">{emoji}</span>
                 </button>
               ))}
+
+              <div className="w-[1px] h-5 bg-white/10 mx-0.5" />
+
+              {/* Quick Burst Action */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onSendReaction) onSendReaction('🔥', true, 12);
+                  setReactionsOpen(false);
+                }}
+                className="px-2 py-1 rounded-full bg-gradient-to-r from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 text-amber-300 text-[11px] font-bold flex items-center gap-1 border border-amber-500/30 hover:scale-105 active:scale-95 transition cursor-pointer"
+                title="Send celebration burst (12 emojis)!"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span className="hidden sm:inline">Burst</span>
+              </button>
             </div>
           )}
         </div>

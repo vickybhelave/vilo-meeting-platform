@@ -23,6 +23,7 @@ export const UserAvatar = ({
     xl: 'w-20 h-20 text-xl font-bold',
     '2xl': 'w-28 h-28 text-3xl font-bold',
     '3xl': 'w-36 h-36 text-4xl font-bold',
+    '4xl': 'w-44 h-44 text-5xl font-extrabold',
   };
 
   const statusDotSizes = {
@@ -33,6 +34,7 @@ export const UserAvatar = ({
     xl: 'w-4 h-4 bottom-1 right-1 ring-2',
     '2xl': 'w-5 h-5 bottom-1.5 right-1.5 ring-2',
     '3xl': 'w-6 h-6 bottom-2 right-2 ring-2',
+    '4xl': 'w-7 h-7 bottom-2.5 right-2.5 ring-4',
   };
 
   const name = user?.name || (typeof user === 'string' ? user : 'User');

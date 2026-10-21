@@ -20,3 +20,95 @@
 .animate-fadeIn {
   animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* ========================================================
+ * REAL-TIME FLOATING EMOJI REACTIONS (LEFT SIDE STREAM)
+ * Smooth, steady vertical flow from bottom all the way to the top
+ * ======================================================== */
+@keyframes emojiFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.6);
+  }
+  4% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.1);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(0, -15vh, 0) scale(1);
+  }
+  40% {
+    opacity: 1;
+    transform: translate3d(0, -42vh, 0) scale(1);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(0, -72vh, 0) scale(1);
+  }
+  88% {
+    opacity: 0.95;
+    transform: translate3d(0, -90vh, 0) scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -102vh, 0) scale(0.9);
+  }
+}
+
+@keyframes emojiBurstUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--lane-x, 0px), 20px, 0) scale(0.55);
+  }
+  4% {
+    opacity: 1;
+    transform: translate3d(var(--lane-x, 0px), 0, 0) scale(1.15);
+  }
+  15% {
+    opacity: 1;
+    transform: translate3d(var(--lane-x, 0px), -15vh, 0) scale(1);
+  }
+  40% {
+    opacity: 1;
+    transform: translate3d(var(--lane-x, 0px), -42vh, 0) scale(1);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(var(--lane-x, 0px), -72vh, 0) scale(1);
+  }
+  88% {
+    opacity: 0.95;
+    transform: translate3d(var(--lane-x, 0px), -90vh, 0) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--lane-x, 0px), -102vh, 0) scale(0.88);
+  }
+}
+
+@keyframes emojiReducedMotion {
+  0% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emoji-float-particle {
+    animation-name: emojiReducedMotion !important;
+    animation-duration: 2s !important;
+  }
+}

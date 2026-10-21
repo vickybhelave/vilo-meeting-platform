@@ -269,19 +269,14 @@ export const initializeSockets = (io) => {
 
     const emitToRoom = (targetRoomId, event, data, exceptSender = false) => {
       const room1 = `meeting_${targetRoomId}`;
-      if (exceptSender) {
-        socket.to(room1).emit(event, data);
-      } else {
-        io.in(room1).emit(event, data);
-      }
+      let broadcaster = exceptSender ? socket.to(room1) : io.in(room1);
+
       if (currentMeetingId && currentMeetingId !== targetRoomId) {
         const room2 = `meeting_${currentMeetingId}`;
-        if (exceptSender) {
-          socket.to(room2).emit(event, data);
-        } else {
-          io.in(room2).emit(event, data);
-        }
+        broadcaster = broadcaster.to(room2);
       }
+
+      broadcaster.emit(event, data);
     };
 
     // Register user for real-time notification push
@@ -977,12 +972,13 @@ export const initializeSockets = (io) => {
     });
 
     /**
-     * 6. REACTIONS (👍, ❤️, 😂, 👏, 😮, 🎉, 🙌) WITH RATE LIMITING & REDUCED SPAM
+     * 6. REACTIONS (❤️, 😂, 😍, 👏, 🔥, 🎉, 👍, 😮, 🙌) WITH BURSTS & SENDER VALIDATION
      */
     const reactionRateLimits = new Map();
+    const burstRateLimits = new Map();
     const chatRateLimits = new Map();
 
-    const checkRateLimit = (limiterMap, sId, maxCount = 8, windowMs = 4000) => {
+    const checkRateLimit = (limiterMap, sId, maxCount = 12, windowMs = 3000) => {
       const now = Date.now();
       let record = limiterMap.get(sId);
       if (!record || now > record.resetAt) {
@@ -994,39 +990,64 @@ export const initializeSockets = (io) => {
       return record.count > maxCount;
     };
 
-    const handleReaction = ({ meetingId, reaction }, callback) => {
+    const handleReaction = (data, callback) => {
+      const { meetingId, reaction, emoji, isBurst = false, burstCount = 12 } = data || {};
+      const targetEmoji = emoji || reaction;
       const mid = meetingId || currentMeetingId;
       const roomState = activeMeetingRooms.get(mid);
-      const allowedReactions = ['👍', '❤️', '😂', '👏', '😮', '🎉', '🙌'];
+      const allowedReactions = ['❤️', '😂', '😍', '👏', '🔥', '🎉', '👍', '😮', '🙌'];
 
-      if (!allowedReactions.includes(reaction)) {
-        if (typeof callback === 'function') callback({ error: 'Invalid reaction' });
+      if (!targetEmoji || !allowedReactions.includes(targetEmoji)) {
+        if (typeof callback === 'function') callback({ error: 'Invalid reaction emoji' });
         return;
       }
 
-      // Rate limit reactions
-      if (checkRateLimit(reactionRateLimits, socket.id, 6, 3000)) {
+      // Sender must belong to the meeting
+      if (!mid || !roomState || !roomState.participants?.has(socket.id)) {
+        if (typeof callback === 'function') callback({ error: 'Sender does not belong to meeting' });
+        return;
+      }
+
+      // Rate limit single reactions vs bursts
+      const isBurstMode = Boolean(isBurst);
+      const rateLimitHit = isBurstMode
+        ? checkRateLimit(burstRateLimits, socket.id, 5, 3000)
+        : checkRateLimit(reactionRateLimits, socket.id, 15, 3000);
+
+      if (rateLimitHit) {
         socket.emit('rate-limit-exceeded', {
           type: 'reaction',
-          message: 'Reaction rate limit exceeded',
+          message: isBurstMode ? 'Burst rate limit exceeded' : 'Reaction rate limit exceeded',
         });
         if (typeof callback === 'function') callback({ error: 'Rate limit exceeded' });
         return;
       }
 
-      const caller = roomState?.participants?.get(socket.id);
+      const caller = roomState.participants.get(socket.id);
       const userName = caller?.name || 'Participant';
+      const participantId = caller?.userId || socket.id;
+      const eventId = 'react_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
+      const serverTimestamp = Date.now();
 
       const payload = {
+        meetingId: mid,
         socketId: socket.id,
-        reaction,
+        participantId,
+        userId: participantId,
         userName,
-        id: 'react_' + Date.now() + Math.random().toString(36).substring(2, 6),
+        reaction: targetEmoji,
+        emoji: targetEmoji,
+        eventId,
+        id: eventId,
+        timestamp: serverTimestamp,
+        serverTimestamp,
+        isBurst: isBurstMode,
+        burstCount: isBurstMode ? Math.min(15, Math.max(8, Number(burstCount) || 12)) : 1,
       };
 
       emitToRoom(mid, 'receive-reaction', payload);
       emitToRoom(mid, 'reaction:received', payload);
-      if (typeof callback === 'function') callback({ success: true });
+      if (typeof callback === 'function') callback({ success: true, eventId, timestamp: serverTimestamp });
     };
 
     socket.on('send-reaction', handleReaction);

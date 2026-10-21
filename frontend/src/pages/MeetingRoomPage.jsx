@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Video,
@@ -42,7 +42,9 @@ import SoundSettingsModal from '../components/SoundSettingsModal.jsx';
 import MeetingActivityToasts from '../components/MeetingActivityToasts.jsx';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import UserAvatar from '../components/UserAvatar.jsx';
+import FloatingReactionsOverlay from '../components/FloatingReactionsOverlay.jsx';
 import soundService from '../services/soundService.js';
+import { downloadMeetingReportPdf } from '../utils/meetingReportPdf.js';
 
 export const MeetingRoomPage = () => {
   const { meetingId } = useParams();
@@ -217,6 +219,112 @@ export const MeetingRoomPage = () => {
     broadcastBreakoutAnnouncement,
     localSocketId,
   } = useWebRTC();
+
+  // AI summary state & refs for automatic PDF report generation upon meeting cut
+  const [aiSummaryData, setAiSummaryData] = useState(null);
+  const aiSummaryRef = useRef(null);
+  const hasAutoDownloadedPdfRef = useRef(false);
+
+  // Sync refs to avoid stale closures in event handlers
+  const transcriptsRef = useRef(transcripts);
+  useEffect(() => {
+    transcriptsRef.current = transcripts;
+  }, [transcripts]);
+
+  const interimTextRef = useRef(interimText);
+  useEffect(() => {
+    interimTextRef.current = interimText;
+  }, [interimText]);
+
+  const chatMessagesRef = useRef(chatMessages);
+  useEffect(() => {
+    chatMessagesRef.current = chatMessages;
+  }, [chatMessages]);
+
+  const isTranscribingRef = useRef(isTranscribing);
+  useEffect(() => {
+    isTranscribingRef.current = isTranscribing;
+  }, [isTranscribing]);
+
+  const remoteParticipantsRef = useRef(remoteParticipants);
+  useEffect(() => {
+    remoteParticipantsRef.current = remoteParticipants;
+  }, [remoteParticipants]);
+
+  // Compute formatted meeting duration
+  const meetingDurationFormatted = useMemo(() => {
+    const durationSecs = Math.max(0, Math.floor((Date.now() - callStartTime) / 1000));
+    const mins = Math.floor(durationSecs / 60);
+    const secs = durationSecs % 60;
+    return `${mins}m ${secs}s`;
+  }, [callStartTime]);
+
+  // Automatically generate & download the comprehensive PDF report when meeting ends/cuts
+  const triggerAutoPdfDownload = useCallback(() => {
+    if (hasAutoDownloadedPdfRef.current) return;
+
+    let currentTranscripts = [...(transcriptsRef.current || [])];
+    // If there is an active interim spoken text that hadn't finalized, append it
+    if (interimTextRef.current && interimTextRef.current.trim()) {
+      currentTranscripts.push({
+        id: `interim_${Date.now()}`,
+        speaker: displayName || 'Speaker',
+        text: interimTextRef.current.trim(),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const currentChat = chatMessagesRef.current || [];
+
+    // Trigger auto-download if conversation transcripts exist or chat messages were sent,
+    // or if live transcription was active during the call
+    if (currentTranscripts.length > 0 || currentChat.length > 0 || isTranscribingRef.current) {
+      hasAutoDownloadedPdfRef.current = true;
+
+      const durationSecs = Math.max(0, Math.floor((Date.now() - callStartTime) / 1000));
+      const mins = Math.floor(durationSecs / 60);
+      const secs = durationSecs % 60;
+      const durationFormatted = `${mins}m ${secs}s`;
+
+      const participantsList = Array.from(remoteParticipantsRef.current.values()).map(
+        (p) => p.user?.name || 'Participant'
+      );
+      if (displayName) {
+        participantsList.unshift(displayName);
+      }
+
+      downloadMeetingReportPdf({
+        meeting: meeting || { title: 'Live Meeting', meetingCode: meetingId },
+        transcripts: currentTranscripts,
+        aiSummary: aiSummaryRef.current || aiSummaryData,
+        chatMessages: currentChat,
+        participants: participantsList,
+        durationFormatted,
+        hostName: (role === 'HOST' || role === 'host' || meeting?.hostId === user?.firebaseUid)
+          ? displayName
+          : (meeting?.hostName || 'Meeting Organizer'),
+        currentUser: user,
+      });
+    }
+  }, [callStartTime, displayName, role, meeting, meetingId, user, aiSummaryData]);
+
+  // Auto-download PDF when meeting is cut remotely (e.g. host ended meeting or user was removed)
+  useEffect(() => {
+    if (removedFromMeeting || meetingEndedByHost) {
+      triggerAutoPdfDownload();
+    }
+  }, [removedFromMeeting, meetingEndedByHost, triggerAutoPdfDownload]);
+
+  // Auto-download PDF before page unload if active transcripts exist
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      triggerAutoPdfDownload();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [triggerAutoPdfDownload]);
 
   // Handle Recording start/stop with server notification
   const handleStartRecording = async () => {
@@ -449,6 +557,7 @@ export const MeetingRoomPage = () => {
   };
 
   const handleLeaveMeeting = async () => {
+    triggerAutoPdfDownload();
     sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
     if (isRecording) {
       stopRecording();
@@ -461,6 +570,7 @@ export const MeetingRoomPage = () => {
   };
 
   const handleEndMeetingForAll = async () => {
+    triggerAutoPdfDownload();
     if (isRecording) {
       stopRecording();
     }
@@ -1181,23 +1291,8 @@ export const MeetingRoomPage = () => {
         </div>
       )}
 
-      {/* Floating Animated Reactions */}
-      <div className="absolute inset-0 pointer-events-none z-50 overflow-hidden">
-        {floatingReactions.map((r) => (
-          <div
-            key={r.id}
-            className="absolute bottom-24 left-1/2 -translate-x-1/2 text-4xl animate-bounce flex flex-col items-center"
-            style={{
-              animation: 'bounce 1s infinite, fadeOut 3.5s forwards',
-            }}
-          >
-            <span>{r.reaction}</span>
-            <span className="text-[10px] bg-slate-900/80 text-white px-2 py-0.5 rounded-full mt-1">
-              {r.userName}
-            </span>
-          </div>
-        ))}
-      </div>
+      {/* Premium Real-Time Floating Emoji Reactions & Bursts Overlay */}
+      <FloatingReactionsOverlay reactions={floatingReactions} />
 
       {/* Center Main Stage: Screen Share Spotlight + Right Participants Sidebar OR Regular Grid */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
@@ -1351,16 +1446,24 @@ export const MeetingRoomPage = () => {
         <InMeetingTranscriptDrawer
           isOpen={transcriptOpen}
           onClose={() => setTranscriptOpen(false)}
-          meetingId={meeting.meetingId || meeting.meetingCode || meeting._id || meetingId}
-          meetingTitle={meeting.title}
+          meetingId={meeting?.meetingId || meeting?.meetingCode || meeting?._id || meetingId}
+          meetingTitle={meeting?.title || 'Meeting'}
           isTranscribing={isTranscribing}
           isSupported={isTranscriptionSupported}
           transcripts={transcripts}
           interimText={interimText}
           transcriptionError={transcriptionError}
+          chatMessages={chatMessages}
+          participants={Array.from(remoteParticipants.values()).map((p) => p.user?.name || 'Participant')}
+          durationFormatted={meetingDurationFormatted}
+          hostName={isHost ? displayName : (meeting?.hostName || 'Meeting Organizer')}
           onStartTranscription={startTranscription}
           onStopTranscription={stopTranscription}
           onClearTranscripts={clearTranscripts}
+          onAiSummaryUpdate={(summary) => {
+            aiSummaryRef.current = summary;
+            setAiSummaryData(summary);
+          }}
         />
 
         {/* Live Captions Subtitle Overlay (Hindi & English with Web Speech API & Socket stream) */}
@@ -1464,6 +1567,7 @@ export const MeetingRoomPage = () => {
             <button
               type="button"
               onClick={() => {
+                triggerAutoPdfDownload();
                 clearModerationNotice?.();
                 navigate('/dashboard');
               }}

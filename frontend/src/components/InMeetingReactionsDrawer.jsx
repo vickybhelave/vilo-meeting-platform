@@ -11,14 +11,32 @@ export const InMeetingReactionsDrawer = ({
   if (!isOpen) return null;
 
   const reactionEmojis = [
-    { emoji: '👍', label: 'Thumbs Up', desc: 'Agreement or approval' },
     { emoji: '❤️', label: 'Love', desc: 'Heart and appreciation' },
     { emoji: '😂', label: 'Joy', desc: 'Laugh out loud' },
+    { emoji: '😍', label: 'Adore', desc: 'Heart eyes and affection' },
     { emoji: '👏', label: 'Applause', desc: 'Give a round of applause' },
-    { emoji: '😮', label: 'Surprise', desc: 'Amazed or astonished' },
+    { emoji: '🔥', label: 'Lit', desc: 'Fire and excitement' },
     { emoji: '🎉', label: 'Celebrate', desc: 'Party and celebration' },
-    { emoji: '🙌', label: 'High Five', desc: 'Celebratory hands up' },
+    { emoji: '👍', label: 'Thumbs Up', desc: 'Agreement or approval' },
+    { emoji: '😮', label: 'Surprise', desc: 'Amazed or astonished' },
   ];
+
+  const lastTapRef = React.useRef({ time: 0, emoji: null });
+
+  const handleEmojiPress = (emoji) => {
+    const now = Date.now();
+    const diff = now - lastTapRef.current.time;
+
+    if (lastTapRef.current.emoji === emoji && diff < 380) {
+      // Double tap burst
+      lastTapRef.current = { time: 0, emoji: null };
+      if (onSendReaction) onSendReaction(emoji, true, 12);
+    } else {
+      // Single reaction
+      lastTapRef.current = { time: now, emoji };
+      if (onSendReaction) onSendReaction(emoji, false, 1);
+    }
+  };
 
   return (
     <aside className="w-80 sm:w-96 bg-slate-900 border-l border-slate-800 flex flex-col justify-between h-full z-40 animate-fadeIn font-sans">
@@ -40,16 +58,17 @@ export const InMeetingReactionsDrawer = ({
         {/* Quick Reaction Grid */}
         <div>
           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-2 px-1">
-            Tap to React in Real-Time
+            Tap to React • Double-Tap for Burst
           </span>
           <div className="grid grid-cols-4 gap-2.5">
             {reactionEmojis.map((r) => (
               <button
                 key={r.emoji}
                 type="button"
-                onClick={() => onSendReaction(r.emoji)}
+                onClick={() => handleEmojiPress(r.emoji)}
+                onDoubleClick={() => onSendReaction && onSendReaction(r.emoji, true, 12)}
                 className="p-3 bg-slate-800/80 hover:bg-slate-700/80 active:scale-95 border border-slate-700/60 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all group cursor-pointer shadow-sm hover:shadow-indigo-500/10"
-                title={`${r.label}: ${r.desc}`}
+                title={`${r.label}: ${r.desc} (Double-tap for burst!)`}
               >
                 <span className="text-3xl group-hover:scale-125 transition-transform duration-200">
                   {r.emoji}
@@ -69,33 +88,43 @@ export const InMeetingReactionsDrawer = ({
             <span>Celebration Bursts</span>
           </div>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Send a burst of reactions across everyone’s screens simultaneously.
+            Send a synchronized burst of reactions across everyone’s screens simultaneously.
           </p>
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
               type="button"
-              onClick={() => {
-                onSendReaction('🎉');
-                setTimeout(() => onSendReaction('🙌'), 120);
-                setTimeout(() => onSendReaction('👏'), 240);
-              }}
+              onClick={() => onSendReaction && onSendReaction('🎉', true, 12)}
               className="py-2 px-3 rounded-xl bg-gradient-to-r from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 hover:to-orange-500/30 text-amber-300 border border-amber-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
             >
               <PartyPopper className="w-3.5 h-3.5" />
-              <span>Applause Wave</span>
+              <span>Party Burst</span>
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                onSendReaction('❤️');
-                setTimeout(() => onSendReaction('❤️'), 150);
-                setTimeout(() => onSendReaction('❤️'), 300);
-              }}
+              onClick={() => onSendReaction && onSendReaction('❤️', true, 12)}
               className="py-2 px-3 rounded-xl bg-gradient-to-r from-rose-500/20 to-pink-500/20 hover:from-rose-500/30 hover:to-pink-500/30 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
             >
               <Heart className="w-3.5 h-3.5" />
               <span>Heart Shower</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSendReaction && onSendReaction('🔥', true, 12)}
+              className="py-2 px-3 rounded-xl bg-gradient-to-r from-orange-500/20 to-red-500/20 hover:from-orange-500/30 hover:to-red-500/30 text-orange-300 border border-orange-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+            >
+              <span className="text-sm">🔥</span>
+              <span>Firestorm</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSendReaction && onSendReaction('👏', true, 12)}
+              className="py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
+            >
+              <span className="text-sm">👏</span>
+              <span>Applause Wave</span>
             </button>
           </div>
         </div>

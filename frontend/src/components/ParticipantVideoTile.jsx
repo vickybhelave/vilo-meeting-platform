@@ -268,8 +268,15 @@ export const ParticipantVideoTile = ({
         <div className="absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-emerald-500 via-teal-400 to-emerald-500 animate-pulse z-10" />
       )}
 
-      {/* Top Left Status Badges: Host, Co-Host, Screen Sharing, Raised Hand */}
+      {/* Top Left Status Badges: Pinned, Host, Co-Host, Screen Sharing, Raised Hand */}
       <div className="absolute top-3 left-3 flex items-center gap-1.5 z-20 flex-wrap pointer-events-none">
+        {isPinned && (
+          <span className="bg-indigo-600/95 backdrop-blur-md text-white font-bold text-[10px] uppercase px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-md">
+            <Pin className="w-3 h-3 fill-current rotate-45" />
+            <span>Pinned</span>
+          </span>
+        )}
+
         {isHost && (
           <span className="bg-amber-500/90 backdrop-blur-md text-slate-950 font-bold text-[10px] uppercase px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-sm">
             <Crown className="w-3 h-3" />

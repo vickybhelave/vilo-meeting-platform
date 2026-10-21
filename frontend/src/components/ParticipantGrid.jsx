@@ -147,40 +147,8 @@ export const ParticipantGrid = ({
   };
 
   // ========================================================
-  // 1. PINNED PARTICIPANT LAYOUT (Stage + Non-Duplicated Gallery)
-  // ========================================================
-  if (pinnedParticipant) {
-    return (
-      <div
-        ref={containerRef}
-        className="w-full h-full flex flex-col lg:flex-row gap-3 sm:gap-4 p-2 sm:p-4 overflow-hidden min-h-0"
-      >
-        {/* Main Pinned Stage Tile */}
-        <div className="flex-1 h-full min-w-0 min-h-0 flex items-center justify-center">
-          <div className="w-full h-full max-h-[85vh] aspect-video flex items-center justify-center">
-            {renderTile(pinnedParticipant, 0, true, '3xl')}
-          </div>
-        </div>
-
-        {/* Gallery Strip of Remaining Participants */}
-        {unpinnedParticipants.length > 0 && (
-          <aside className="w-full lg:w-72 xl:w-80 shrink-0 flex lg:flex-col gap-3 overflow-x-auto lg:overflow-y-auto max-h-[28vh] lg:max-h-full p-1 bg-slate-950/40 rounded-2xl border border-white/5 backdrop-blur-md">
-            {unpinnedParticipants.map((p, idx) => (
-              <div
-                key={p.socketId || idx}
-                className="w-48 sm:w-56 lg:w-full aspect-video shrink-0 rounded-2xl overflow-hidden shadow-md"
-              >
-                {renderTile(p, idx + 1, false, 'lg')}
-              </div>
-            ))}
-          </aside>
-        )}
-      </div>
-    );
-  }
-
-  // ========================================================
-  // 2. UNPINNED DYNAMIC GRID: Automatic Layout Engine
+  // UNPINNED DYNAMIC GRID: Automatic Layout Engine Hooks
+  // (Must ALL be called unconditionally before ANY return statements)
   // ========================================================
 
   // Compute row configuration for current participant count and viewport
@@ -229,7 +197,11 @@ export const ParticipantGrid = ({
     return list;
   }, [allParticipants, rowConfig]);
 
-  // Empty state fallback (should rarely trigger when localParticipant is present)
+  // ========================================================
+  // CONDITIONAL RENDERS (Executed strictly after all hooks)
+  // ========================================================
+
+  // 1. Empty state fallback (should rarely trigger when localParticipant is present)
   if (count === 0) {
     return (
       <div
@@ -238,6 +210,51 @@ export const ParticipantGrid = ({
       >
         <div className="w-10 h-10 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
         <span className="text-sm font-medium">Connecting to meeting...</span>
+      </div>
+    );
+  }
+
+  // 2. PINNED PARTICIPANT LAYOUT (Stage + Non-Duplicated Gallery)
+  // The pinned participant is rendered prominently as the largest tile ("sabse bada dikhna chahiye")
+  if (pinnedParticipant) {
+    return (
+      <div
+        ref={containerRef}
+        className="w-full h-full flex flex-col lg:flex-row gap-3 sm:gap-4 p-2 sm:p-3 overflow-hidden min-h-0 select-none"
+      >
+        {/* Main Pinned Stage Tile - Takes the primary spotlight area */}
+        <div className="flex-1 h-full min-w-0 min-h-0 flex items-center justify-center relative">
+          <div className="w-full h-full max-w-full max-h-full flex items-center justify-center">
+            <div className="w-full h-full max-h-[88vh] aspect-video flex items-center justify-center">
+              {renderTile(pinnedParticipant, 0, true, '4xl')}
+            </div>
+          </div>
+        </div>
+
+        {/* Gallery Strip of Remaining Participants */}
+        {unpinnedParticipants.length > 0 && (
+          <aside className="w-full lg:w-72 xl:w-80 shrink-0 flex flex-row lg:flex-col gap-3 overflow-x-auto lg:overflow-y-auto max-h-[26vh] lg:max-h-full p-2 bg-slate-950/60 rounded-2xl sm:rounded-3xl border border-white/10 backdrop-blur-xl shadow-2xl">
+            <div className="hidden lg:flex items-center justify-between px-2 pb-1 border-b border-white/5 shrink-0">
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                Participants ({unpinnedParticipants.length})
+              </span>
+              <span className="text-[10px] text-indigo-400 font-medium">
+                Click pin to switch
+              </span>
+            </div>
+
+            <div className="flex flex-row lg:flex-col gap-3 flex-1 min-h-0">
+              {unpinnedParticipants.map((p, idx) => (
+                <div
+                  key={p.socketId || idx}
+                  className="w-48 sm:w-56 lg:w-full aspect-video shrink-0 rounded-2xl overflow-hidden shadow-lg transition-transform duration-200 hover:scale-[1.02]"
+                >
+                  {renderTile(p, idx + 1, false, 'lg')}
+                </div>
+              ))}
+            </div>
+          </aside>
+        )}
       </div>
     );
   }
