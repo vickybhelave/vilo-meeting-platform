@@ -105,6 +105,9 @@ export const schedule = async (req, res, next) => {
 
     return successResponse(res, 'Meeting scheduled successfully', { meeting }, 201);
   } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
     next(error);
   }
 };

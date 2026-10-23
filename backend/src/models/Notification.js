@@ -16,6 +16,7 @@ const notificationSchema = new mongoose.Schema(
       required: true,
       enum: [
         'invitation_received',
+        'meeting_invitation',
         'invitation_accepted',
         'invitation_declined',
         'meeting_starting_soon',

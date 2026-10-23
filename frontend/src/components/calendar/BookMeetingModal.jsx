@@ -21,10 +21,19 @@ export const BookMeetingModal = ({
   initialDate,
   onBookingSuccess,
 }) => {
-  const [selectedDate, setSelectedDate] = useState(() => {
-    const d = initialDate || new Date();
+  const todayStr = React.useMemo(() => {
+    const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }, []);
+
+  const [selectedDate, setSelectedDate] = useState(() => {
+    const now = new Date();
+    const currentTodayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const d = initialDate || now;
+    const dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return dStr < currentTodayStr ? currentTodayStr : dStr;
   });
+
   const [duration, setDuration] = useState(30);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -82,6 +91,20 @@ export const BookMeetingModal = ({
       return;
     }
 
+    // Revalidate that selected slot start time is in the future
+    let slotStartTime;
+    if (selectedSlot.start && String(selectedSlot.start).includes('T')) {
+      slotStartTime = new Date(selectedSlot.start);
+    } else {
+      slotStartTime = new Date(`${selectedDate}T${selectedSlot.start || selectedSlot.time}:00`);
+    }
+
+    const now = Date.now();
+    if (slotStartTime.getTime() < now - 60000) {
+      setError('You cannot schedule a meeting in the past. Please select a future date and time.');
+      return;
+    }
+
     setSubmitting(true);
     setError('');
 
@@ -97,7 +120,7 @@ export const BookMeetingModal = ({
       });
 
       if (onBookingSuccess) {
-        onBookingSuccess(result.meeting);
+        onBookingSuccess(result.meeting || result);
       }
       onClose();
     } catch (err) {
@@ -112,7 +135,16 @@ export const BookMeetingModal = ({
     }
   };
 
-  const slots = availabilityData?.slots || [];
+  const nowMs = Date.now();
+  const slots = (availabilityData?.slots || []).filter((s) => {
+    let slotStartTime;
+    if (s.start && String(s.start).includes('T')) {
+      slotStartTime = new Date(s.start).getTime();
+    } else {
+      slotStartTime = new Date(`${selectedDate}T${s.time || s.start}:00`).getTime();
+    }
+    return slotStartTime > nowMs;
+  });
   const availableSlots = slots.filter((s) => s.available);
   const busySlots = slots.filter((s) => !s.available);
 
@@ -180,8 +212,17 @@ export const BookMeetingModal = ({
               <input
                 type="date"
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                min={new Date().toISOString().split('T')[0]}
+                min={todayStr}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val < todayStr) {
+                    setError('You cannot schedule a meeting in the past. Please select a future date and time.');
+                    setSelectedDate(todayStr);
+                  } else {
+                    setSelectedDate(val);
+                    setError('');
+                  }
+                }}
                 className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-900 dark:text-white focus:outline-hidden focus:border-blue-500"
               />
             </div>

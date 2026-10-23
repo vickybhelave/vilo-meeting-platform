@@ -34,10 +34,18 @@ export const EditMeetingModal = ({ isOpen, onClose, meeting, onSave }) => {
     e.preventDefault();
     if (!title.trim()) return;
 
+    const scheduledDateTime = new Date(`${date}T${time}:00`);
+    if (isNaN(scheduledDateTime.getTime())) {
+      alert('Invalid meeting date or time.');
+      return;
+    }
+    if (scheduledDateTime.getTime() < Date.now() - 60000) {
+      alert('You cannot schedule a meeting in the past. Please select a future date and time.');
+      return;
+    }
+
     setLoading(true);
     try {
-      const scheduledDateTime = new Date(`${date}T${time}:00`);
-
       await onSave(meeting.meetingId || meeting._id, {
         title: title.trim(),
         description: description.trim(),
@@ -119,8 +127,17 @@ export const EditMeetingModal = ({ isOpen, onClose, meeting, onSave }) => {
               <input
                 type="date"
                 required
+                min={new Date().toISOString().split('T')[0]}
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  const todayStr = new Date().toISOString().split('T')[0];
+                  if (e.target.value < todayStr) {
+                    alert('You cannot schedule a meeting in the past. Please select a future date and time.');
+                    setDate(todayStr);
+                  } else {
+                    setDate(e.target.value);
+                  }
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
               />
             </div>

@@ -136,10 +136,30 @@ export const scheduleMeetingRecord = async (
 
   // Parse start and end time
   const start = startTime ? new Date(startTime) : new Date(scheduledDate || Date.now());
+  if (isNaN(start.getTime())) {
+    const error = new Error('Invalid meeting start date or time.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const now = Date.now();
+  // Reject past dates and past times (60s grace buffer for network transit)
+  if (start.getTime() < now - 60000) {
+    const error = new Error('You cannot schedule a meeting in the past. Please select a future date and time.');
+    error.statusCode = 400;
+    throw error;
+  }
+
   let end = endTime ? new Date(endTime) : null;
   if (!end || isNaN(end.getTime())) {
     const durMs = (durationMinutes || 45) * 60 * 1000;
     end = new Date(start.getTime() + durMs);
+  }
+
+  if (end <= start) {
+    const error = new Error('Meeting end time must be after start time.');
+    error.statusCode = 400;
+    throw error;
   }
 
   // Build initial participants list (host + invited participants)
@@ -661,6 +681,29 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
   if (scheduledDate) updates.scheduledDate = new Date(scheduledDate);
   if (startTime) updates.startTime = new Date(startTime);
   if (endTime) updates.endTime = new Date(endTime);
+
+  // Requirement: When editing an old meeting, require its new start time to be in the future
+  const newStart = updates.startTime || updates.scheduledDate;
+  if (newStart) {
+    if (isNaN(newStart.getTime())) {
+      const error = new Error('Invalid meeting start date or time.');
+      error.statusCode = 400;
+      throw error;
+    }
+    const now = Date.now();
+    if (newStart.getTime() < now - 60000) {
+      const error = new Error('You cannot schedule a meeting in the past. Please select a future date and time.');
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (updates.startTime && updates.endTime && updates.endTime <= updates.startTime) {
+    const error = new Error('Meeting end time must be after start time.');
+    error.statusCode = 400;
+    throw error;
+  }
+
   if (durationMinutes) updates.durationMinutes = Number(durationMinutes);
   if (passcode !== undefined) updates.passcode = passcode.trim();
   if (settings) {
@@ -1492,6 +1535,18 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
   const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
   const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
 
+  // Block past dates entirely
+  const now = new Date();
+  if (endOfDay.getTime() < now.getTime() - 60000) {
+    return {
+      date: dateStr,
+      workingHours,
+      isWorkingDay: false,
+      slots: [],
+      message: 'You cannot schedule a meeting in the past. Please select a future date and time.',
+    };
+  }
+
   let dayMeetings = [];
   if (connected) {
     dayMeetings = await Meeting.find({
@@ -1524,7 +1579,6 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
   const endMinutes = (isNaN(endH) ? 17 : endH) * 60 + (isNaN(endM) ? 0 : endM);
 
   const slots = [];
-  const now = new Date();
 
   for (let m = startMinutes; m + dur <= endMinutes; m += dur) {
     const slotHour = Math.floor(m / 60);
@@ -1532,8 +1586,8 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
     const slotStart = new Date(year, month - 1, day, slotHour, slotMin, 0);
     const slotEnd = new Date(slotStart.getTime() + dur * 60000);
 
-    // Is in past?
-    if (slotEnd < now) {
+    // Filter out past time slots (slots that already started or passed)
+    if (slotStart.getTime() <= now.getTime()) {
       continue;
     }
 
@@ -1603,6 +1657,13 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
 
   if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) {
     const error = new Error('Invalid booking start or end time');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const nowMs = Date.now();
+  if (start.getTime() < nowMs - 60000) {
+    const error = new Error('You cannot schedule a meeting in the past. Please select a future date and time.');
     error.statusCode = 400;
     throw error;
   }

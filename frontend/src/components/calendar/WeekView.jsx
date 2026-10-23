@@ -150,15 +150,34 @@ export const WeekView = ({
               return (
                 <div key={dayIdx} className="relative h-full">
                   {/* Hour slots */}
-                  {hours.map((_, hIdx) => (
-                    <div
-                      key={hIdx}
-                      onClick={() => onCreateAtTime(dayDate, hIdx)}
-                      className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 transition cursor-pointer"
-                      style={{ height: `${HOUR_HEIGHT}px` }}
-                      title={`Click to schedule for ${dayDate.toLocaleDateString()} at ${hours[hIdx]}`}
-                    />
-                  ))}
+                  {hours.map((_, hIdx) => {
+                    const isPast = new Date(
+                      dayDate.getFullYear(),
+                      dayDate.getMonth(),
+                      dayDate.getDate(),
+                      hIdx,
+                      59,
+                      59,
+                      999
+                    ).getTime() < Date.now();
+
+                    return (
+                      <div
+                        key={hIdx}
+                        onClick={() => {
+                          if (isPast) return;
+                          onCreateAtTime(dayDate, hIdx);
+                        }}
+                        className={`border-b border-slate-100 dark:border-slate-800/80 transition ${
+                          isPast
+                            ? 'bg-slate-50/40 dark:bg-slate-950/40 cursor-not-allowed select-none'
+                            : 'hover:bg-blue-50/20 dark:hover:bg-blue-950/20 cursor-pointer'
+                        }`}
+                        style={{ height: `${HOUR_HEIGHT}px` }}
+                        title={isPast ? 'Past time slots cannot be booked' : `Click to schedule for ${dayDate.toLocaleDateString()} at ${hours[hIdx]}`}
+                      />
+                    );
+                  })}
 
                   {/* Red Current Time Line if this column is today */}
                   {isToday && (

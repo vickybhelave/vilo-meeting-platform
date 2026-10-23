@@ -116,15 +116,34 @@ export const DayView = ({
           {/* Main Grid Lines & Click-to-create target */}
           <div className="flex-1 relative border-l border-slate-200 dark:border-slate-800">
             {/* Horizontal hour lines */}
-            {hours.map((_, idx) => (
-              <div
-                key={idx}
-                onClick={() => onCreateAtTime(selectedDate, idx)}
-                className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 transition cursor-pointer"
-                style={{ height: `${HOUR_HEIGHT}px` }}
-                title={`Click to schedule at ${hours[idx]}`}
-              />
-            ))}
+            {hours.map((_, idx) => {
+              const isPast = new Date(
+                selectedDate.getFullYear(),
+                selectedDate.getMonth(),
+                selectedDate.getDate(),
+                idx,
+                59,
+                59,
+                999
+              ).getTime() < Date.now();
+
+              return (
+                <div
+                  key={idx}
+                  onClick={() => {
+                    if (isPast) return;
+                    onCreateAtTime(selectedDate, idx);
+                  }}
+                  className={`border-b border-slate-100 dark:border-slate-800/80 transition ${
+                    isPast
+                      ? 'bg-slate-50/40 dark:bg-slate-900/40 cursor-not-allowed select-none'
+                      : 'hover:bg-blue-50/20 dark:hover:bg-blue-950/20 cursor-pointer'
+                  }`}
+                  style={{ height: `${HOUR_HEIGHT}px` }}
+                  title={isPast ? 'Past time slots cannot be booked' : `Click to schedule at ${hours[idx]}`}
+                />
+              );
+            })}
 
             {/* Red Current-Time Line (Matches reference screenshot with indicator dot on left) */}
             {isToday && (

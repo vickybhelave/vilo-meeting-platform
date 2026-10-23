@@ -131,6 +131,14 @@ export const ScheduleMeetingPage = () => {
 
     try {
       const startDateTime = new Date(`${date}T${startTime}:00`);
+      if (isNaN(startDateTime.getTime())) {
+        setFormError('Invalid meeting date or time.');
+        return;
+      }
+      if (startDateTime.getTime() < Date.now() - 60000) {
+        setFormError('You cannot schedule a meeting in the past. Please select a future date and time.');
+        return;
+      }
       const endDateTime = new Date(`${date}T${endTime}:00`);
 
       const meetingPayload = {
@@ -307,8 +315,18 @@ export const ScheduleMeetingPage = () => {
                   <input
                     type="date"
                     required
+                    min={new Date().toISOString().split('T')[0]}
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    onChange={(e) => {
+                      const todayStr = new Date().toISOString().split('T')[0];
+                      if (e.target.value < todayStr) {
+                        setFormError('You cannot schedule a meeting in the past. Please select a future date and time.');
+                        setDate(todayStr);
+                      } else {
+                        setDate(e.target.value);
+                        setFormError('');
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>

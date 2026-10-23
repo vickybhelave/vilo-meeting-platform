@@ -51,16 +51,41 @@ export const CreateEventModal = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const todayStr = React.useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }, []);
+
   // Update initial time/date if prop changes
   useEffect(() => {
     if (isOpen) {
-      const d = initialDate || new Date();
-      setDate(
-        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-      );
-      setStartTime(
-        `${String(initialHour).padStart(2, '0')}:${String(initialMinutes).padStart(2, '0')}`
-      );
+      const now = new Date();
+      const currentTodayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      let d = initialDate || now;
+      let dStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+      // Block past dates: if initialDate is in the past, reset to today
+      if (dStr < currentTodayStr) {
+        dStr = currentTodayStr;
+      }
+      setDate(dStr);
+
+      let h = initialHour;
+      let m = initialMinutes;
+      // Block past time on current day: if requested time has passed today, move to next slot
+      if (dStr === currentTodayStr) {
+        const slotTime = new Date(`${dStr}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`);
+        if (slotTime.getTime() <= now.getTime()) {
+          const nextSlot = new Date(now.getTime() + 15 * 60000);
+          h = nextSlot.getHours();
+          m = Math.ceil(nextSlot.getMinutes() / 15) * 15;
+          if (m >= 60) {
+            h = (h + 1) % 24;
+            m = 0;
+          }
+        }
+      }
+      setStartTime(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
       setError('');
     }
   }, [isOpen, initialDate, initialHour, initialMinutes]);
@@ -91,12 +116,22 @@ export const CreateEventModal = ({
       return;
     }
 
+    // Revalidate past date and past time on submission
+    const scheduledDateTime = new Date(`${date}T${startTime}:00`);
+    const now = Date.now();
+    if (isNaN(scheduledDateTime.getTime())) {
+      setError('Invalid meeting date or time.');
+      return;
+    }
+    if (scheduledDateTime.getTime() < now - 60000) {
+      setError('You cannot schedule a meeting in the past. Please select a future date and time.');
+      return;
+    }
+
     setLoading(true);
     setError('');
 
     try {
-      const scheduledDateTime = new Date(`${date}T${startTime}:00`);
-
       const payload = {
         title: title.trim(),
         description: description.trim(),
@@ -174,13 +209,32 @@ export const CreateEventModal = ({
                 <input
                   type="date"
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
+                  min={todayStr}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val < todayStr) {
+                      setError('You cannot schedule a meeting in the past. Please select a future date and time.');
+                      setDate(todayStr);
+                    } else {
+                      setDate(val);
+                      setError('');
+                    }
+                  }}
                   className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-hidden focus:border-blue-500"
                 />
                 <input
                   type="time"
                   value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
+                  onChange={(e) => {
+                    const newTime = e.target.value;
+                    setStartTime(newTime);
+                    const checkDt = new Date(`${date}T${newTime}:00`);
+                    if (checkDt.getTime() < Date.now() - 60000) {
+                      setError('You cannot schedule a meeting in the past. Please select a future date and time.');
+                    } else {
+                      setError('');
+                    }
+                  }}
                   className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-800 dark:text-slate-100 focus:outline-hidden focus:border-blue-500"
                 />
                 <span className="text-slate-400 font-medium">–</span>
