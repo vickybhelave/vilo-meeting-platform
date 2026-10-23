@@ -8,6 +8,15 @@ export const setNotificationSocketIO = (io) => {
   ioInstance = io;
 };
 
+export const emitCalendarUpdate = (payload = {}) => {
+  if (ioInstance) {
+    ioInstance.emit('calendar:update', {
+      timestamp: Date.now(),
+      ...payload,
+    });
+  }
+};
+
 /**
  * Create a new notification and emit real-time event via Socket.IO
  */

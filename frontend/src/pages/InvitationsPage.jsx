@@ -22,7 +22,7 @@ import { formatDateTime, formatRelativeTime } from '../utils/dateFormatter.js';
 export const InvitationsPage = () => {
   const navigate = useNavigate();
   const { invitations, loading, respondToInvitation } = useMeetings();
-  const [activeTab, setActiveTab] = useState('pending');
+  const [activeTab, setActiveTab] = useState('all');
   const [copiedId, setCopiedId] = useState(null);
 
   const pendingList = invitations?.pending || [];
@@ -68,8 +68,21 @@ export const InvitationsPage = () => {
         </p>
       </div>
 
-      {/* Tabs Filter Bar */}
+      {/* Tabs Filter Bar: All first, followed by 3 options */}
       <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 overflow-x-auto">
+        {/* 1. All */}
+        <button
+          onClick={() => setActiveTab('all')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 cursor-pointer ${
+            activeTab === 'all'
+              ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-sm'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <span>All ({allList.length})</span>
+        </button>
+
+        {/* 2. Pending Invitations */}
         <button
           onClick={() => setActiveTab('pending')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 cursor-pointer ${
@@ -81,14 +94,19 @@ export const InvitationsPage = () => {
           <Inbox className="w-4 h-4" />
           <span>Pending Invitations</span>
           {pendingList.length > 0 && (
-            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-              activeTab === 'pending' ? 'bg-white/20 text-white' : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-600'
-            }`}>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                activeTab === 'pending'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-600'
+              }`}
+            >
               {pendingList.length}
             </span>
           )}
         </button>
 
+        {/* 3. Accepted */}
         <button
           onClick={() => setActiveTab('accepted')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 cursor-pointer ${
@@ -102,6 +120,7 @@ export const InvitationsPage = () => {
           <span className="text-[10px] opacity-80">({acceptedList.length})</span>
         </button>
 
+        {/* 4. Declined */}
         <button
           onClick={() => setActiveTab('declined')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 cursor-pointer ${
@@ -114,17 +133,6 @@ export const InvitationsPage = () => {
           <span>Declined</span>
           <span className="text-[10px] opacity-80">({declinedList.length})</span>
         </button>
-
-        <button
-          onClick={() => setActiveTab('all')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition shrink-0 cursor-pointer ${
-            activeTab === 'all'
-              ? 'bg-slate-800 text-white'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <span>All ({allList.length})</span>
-        </button>
       </div>
 
       {/* Invitations Content */}
@@ -136,11 +144,13 @@ export const InvitationsPage = () => {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-12 text-center">
           <Mail className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-            No {activeTab} invitations
+            {activeTab === 'all' ? 'No invitations found' : `No ${activeTab} invitations`}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto mt-1">
             {activeTab === 'pending'
               ? "You don't have any pending meeting invites right now."
+              : activeTab === 'all'
+              ? "You haven't received any meeting invitations yet."
               : `No invitations under the ${activeTab} category.`}
           </p>
         </div>

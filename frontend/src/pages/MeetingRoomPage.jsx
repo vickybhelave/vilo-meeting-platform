@@ -21,11 +21,13 @@ import {
   Monitor,
   Volume2,
   Megaphone,
+  BarChart2,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useWebRTC } from '../hooks/useWebRTC.js';
 import { useMeetingRecorder } from '../hooks/useMeetingRecorder.js';
 import { useMeetingTranscription } from '../hooks/useMeetingTranscription.js';
+import { useMeetingPolls } from '../hooks/useMeetingPolls.js';
 import { meetingService } from '../services/meetingService.js';
 import { connectSocket } from '../services/socket.js';
 import ParticipantVideoTile from '../components/ParticipantVideoTile.jsx';
@@ -36,6 +38,7 @@ import MeetingTopBar from '../components/MeetingTopBar.jsx';
 import InMeetingChatDrawer from '../components/InMeetingChatDrawer.jsx';
 import InMeetingParticipantsDrawer from '../components/InMeetingParticipantsDrawer.jsx';
 import InMeetingTranscriptDrawer from '../components/InMeetingTranscriptDrawer.jsx';
+import InMeetingPollsDrawer from '../components/InMeetingPollsDrawer.jsx';
 import LiveCaptionsOverlay from '../components/LiveCaptionsOverlay.jsx';
 import BreakoutRoomsModal from '../components/BreakoutRoomsModal.jsx';
 import SoundSettingsModal from '../components/SoundSettingsModal.jsx';
@@ -70,6 +73,7 @@ export const MeetingRoomPage = () => {
   // Toolbar & Drawers state
   const [chatOpen, setChatOpen] = useState(false);
   const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [pollsOpen, setPollsOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -219,6 +223,38 @@ export const MeetingRoomPage = () => {
     broadcastBreakoutAnnouncement,
     localSocketId,
   } = useWebRTC();
+
+  // Role and moderation resolution
+  const isHost = role === 'HOST' || role === 'host' || meeting?.hostId === user?.firebaseUid;
+  const isModerator = isHost || role === 'CO_HOST' || role === 'co-host';
+
+  // Live Polls state and real-time synchronization
+  const canonicalMeetingId = meeting?.meetingId || meeting?.meetingCode || meetingId;
+  const {
+    polls,
+    loading: loadingPolls,
+    error: pollsError,
+    clearError: clearPollsError,
+    newPollToast,
+    dismissNewPollToast,
+    unvotedActivePollsCount,
+    createPoll,
+    castVote,
+    launchPoll,
+    closePoll,
+    toggleLiveResults,
+    deletePoll,
+  } = useMeetingPolls({
+    meetingId: canonicalMeetingId,
+    currentUserId,
+    currentUser: {
+      userId: currentUserId,
+      name: displayName,
+      email: user?.email || '',
+      role,
+    },
+    isHost: isModerator,
+  });
 
   // AI summary state & refs for automatic PDF report generation upon meeting cut
   const [aiSummaryData, setAiSummaryData] = useState(null);
@@ -806,7 +842,6 @@ export const MeetingRoomPage = () => {
     );
   }
 
-  const isHost = role === 'HOST' || role === 'host' || meeting.hostId === user?.firebaseUid;
   const isCancelled = meeting.status === 'cancelled';
 
   if (isCancelled) {
@@ -1466,6 +1501,23 @@ export const MeetingRoomPage = () => {
           }}
         />
 
+        {/* Live Polls Drawer */}
+        <InMeetingPollsDrawer
+          isOpen={pollsOpen}
+          onClose={() => setPollsOpen(false)}
+          polls={polls}
+          loading={loadingPolls}
+          error={pollsError}
+          clearError={clearPollsError}
+          isHost={isModerator}
+          onCreatePoll={createPoll}
+          onCastVote={castVote}
+          onLaunchPoll={launchPoll}
+          onClosePoll={closePoll}
+          onToggleLiveResults={toggleLiveResults}
+          onDeletePoll={deletePoll}
+        />
+
         {/* Live Captions Subtitle Overlay (Hindi & English with Web Speech API & Socket stream) */}
         <LiveCaptionsOverlay
           isEnabled={captionsEnabled}
@@ -1501,6 +1553,44 @@ export const MeetingRoomPage = () => {
         />
       </div>
 
+      {/* Floating New Poll Notification Toast for participants */}
+      {newPollToast && !pollsOpen && (
+        <div className="fixed top-20 right-6 z-50 max-w-sm bg-[#1e1f20] border border-indigo-500/40 rounded-2xl p-4 shadow-2xl flex items-start gap-3 backdrop-blur-md animate-fadeIn">
+          <div className="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+            <BarChart2 className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                New Poll Launched
+              </span>
+              <button
+                type="button"
+                onClick={dismissNewPollToast}
+                className="text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs font-semibold text-white mt-1 line-clamp-2">
+              {newPollToast.question}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPollsOpen(true);
+                dismissNewPollToast();
+              }}
+              className="mt-2.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold rounded-xl transition cursor-pointer flex items-center gap-1.5 shadow-md shadow-indigo-600/30"
+            >
+              <span>Vote in Poll</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Meeting Toolbar */}
       <MeetingToolbar
         isAudioMuted={isAudioMuted}
@@ -1509,10 +1599,12 @@ export const MeetingRoomPage = () => {
         isHandRaised={isHandRaised}
         chatOpen={chatOpen}
         participantsOpen={participantsOpen}
+        pollsOpen={pollsOpen}
         transcriptOpen={transcriptOpen}
         captionsEnabled={captionsEnabled}
         participantsCount={totalCount}
         unreadMessagesCount={unreadCount}
+        unvotedActivePollsCount={unvotedActivePollsCount}
         isRecording={isRecording || isMeetingRecorded}
         recordingDuration={recordingDuration}
         callStartTime={callStartTime}
@@ -1524,6 +1616,7 @@ export const MeetingRoomPage = () => {
         onSendReaction={sendReaction}
         onToggleChat={() => setChatOpen(!chatOpen)}
         onToggleParticipants={() => setParticipantsOpen(!participantsOpen)}
+        onTogglePolls={() => setPollsOpen(!pollsOpen)}
         onToggleTranscript={() => setTranscriptOpen(!transcriptOpen)}
         onToggleCaptions={handleToggleCaptions}
         onOpenBreakoutRooms={() => setBreakoutModalOpen(true)}

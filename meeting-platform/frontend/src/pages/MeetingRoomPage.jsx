@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Video,
@@ -12,33 +12,59 @@ import {
   Lock,
   ArrowRight,
   Shield,
+  Hourglass,
   Clock,
-  PhoneOff,
+  X,
+  Users,
+  ChevronRight,
+  ChevronLeft,
+  Monitor,
+  Volume2,
+  Megaphone,
+  BarChart2,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useWebRTC } from '../hooks/useWebRTC.js';
+import { useMeetingRecorder } from '../hooks/useMeetingRecorder.js';
+import { useMeetingTranscription } from '../hooks/useMeetingTranscription.js';
+import { useMeetingPolls } from '../hooks/useMeetingPolls.js';
 import { meetingService } from '../services/meetingService.js';
+import { connectSocket } from '../services/socket.js';
 import ParticipantVideoTile from '../components/ParticipantVideoTile.jsx';
+import ParticipantGrid from '../components/ParticipantGrid.jsx';
+import ScreenShareStage from '../components/ScreenShareStage.jsx';
 import MeetingToolbar from '../components/MeetingToolbar.jsx';
 import MeetingTopBar from '../components/MeetingTopBar.jsx';
 import InMeetingChatDrawer from '../components/InMeetingChatDrawer.jsx';
 import InMeetingParticipantsDrawer from '../components/InMeetingParticipantsDrawer.jsx';
+import InMeetingTranscriptDrawer from '../components/InMeetingTranscriptDrawer.jsx';
+import InMeetingPollsDrawer from '../components/InMeetingPollsDrawer.jsx';
+import LiveCaptionsOverlay from '../components/LiveCaptionsOverlay.jsx';
+import BreakoutRoomsModal from '../components/BreakoutRoomsModal.jsx';
+import SoundSettingsModal from '../components/SoundSettingsModal.jsx';
+import MeetingActivityToasts from '../components/MeetingActivityToasts.jsx';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import UserAvatar from '../components/UserAvatar.jsx';
+import FloatingReactionsOverlay from '../components/FloatingReactionsOverlay.jsx';
+import soundService from '../services/soundService.js';
+import { downloadMeetingReportPdf } from '../utils/meetingReportPdf.js';
 
 export const MeetingRoomPage = () => {
   const { meetingId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  // Meeting metadata from MongoDB
+  // Meeting metadata from database
   const [meeting, setMeeting] = useState(null);
   const [loadingMeeting, setLoadingMeeting] = useState(true);
   const [meetingError, setMeetingError] = useState('');
 
   // Pre-join state
   const [inCall, setInCall] = useState(false);
-  const [displayName, setDisplayName] = useState(user?.name || 'Guest');
+  const [displayName, setDisplayName] = useState(() => user?.name || '');
+  const [hasManuallyEditedName, setHasManuallyEditedName] = useState(false);
+  const [nameError, setNameError] = useState('');
+  const [activeParticipantCount, setActiveParticipantCount] = useState(0);
   const [passcode, setPasscode] = useState('');
   const [passcodeVerified, setPasscodeVerified] = useState(false);
   const [passcodeError, setPasscodeError] = useState('');
@@ -47,56 +73,335 @@ export const MeetingRoomPage = () => {
   // Toolbar & Drawers state
   const [chatOpen, setChatOpen] = useState(false);
   const [participantsOpen, setParticipantsOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState([]);
+  const [pollsOpen, setPollsOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [soundSettingsOpen, setSoundSettingsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [isHandRaised, setIsHandRaised] = useState(false);
-  const [floatingReactions, setFloatingReactions] = useState([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [pinnedSocketId, setPinnedSocketId] = useState(null);
+  const [isRightGalleryOpen, setIsRightGalleryOpen] = useState(true);
 
-  // WebRTC & Socket hook
+  // Phase 6: Live Captions State (English / Hindi)
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
+  const [captionLanguage, setCaptionLanguage] = useState('en-US');
+
+  // Phase 8: Breakout Rooms Modal State
+  const [breakoutModalOpen, setBreakoutModalOpen] = useState(false);
+
+  // Persistent unique tab session ID for this browser tab
+  const [tabSessionId] = useState(() => {
+    let sid = sessionStorage.getItem(`meetflow_tab_uid_${meetingId}`);
+    if (!sid) {
+      sid = 'user-' + Math.random().toString(36).substring(2, 9);
+      sessionStorage.setItem(`meetflow_tab_uid_${meetingId}`, sid);
+    }
+    return sid;
+  });
+  const currentUserId = user?.firebaseUid || tabSessionId;
+
+  // Track live call start time (persists through refresh for accurate count-up)
+  const [callStartTime] = useState(() => {
+    const key = `meetflow_call_start_${meetingId}`;
+    const stored = sessionStorage.getItem(key);
+    if (stored) {
+      const parsed = parseInt(stored, 10);
+      if (!isNaN(parsed) && Date.now() - parsed < 24 * 3600 * 1000) {
+        return parsed;
+      }
+    }
+    const now = Date.now();
+    sessionStorage.setItem(key, String(now));
+    return now;
+  });
+
+  // Browser Screen & Audio Recording with MediaRecorder
+  const {
+    isRecording,
+    recordingDuration,
+    startRecording,
+    stopRecording,
+    recordingError,
+    clearRecordingError,
+  } = useMeetingRecorder(meeting?.meetingId || meeting?.meetingCode || meetingId, meeting?.title);
+
+  // Live Speech-to-Text Transcription with Web Speech API
+  const {
+    isTranscribing,
+    isSupported: isTranscriptionSupported,
+    transcripts,
+    interimText,
+    transcriptionError,
+    clearTranscriptionError,
+    startTranscription,
+    stopTranscription,
+    clearTranscripts,
+  } = useMeetingTranscription(meeting?.meetingId || meeting?.meetingCode || meetingId, displayName);
+
+  // WebRTC & Socket hook with full advanced meeting state
   const {
     localStream,
+    screenStream,
     remoteParticipants,
     isAudioMuted,
     isVideoMuted,
     isScreenSharing,
     connectionStatus,
     permissionError,
-    userRole,
-    isMeetingLocked,
-    screenShareAllowed,
+    role,
     inWaitingRoom,
     waitingRoomMessage,
-    waitingAttendees,
-    meetingEndedMessage,
-    kickedMessage,
+    waitingParticipants,
+    isMeetingLocked,
+    meetingLockedError,
+    screenShareAllowed,
+    chatMessages,
+    floatingReactions,
+    participantReactions,
+    isHandRaised,
+    localHandRaisedAt,
+    handRaisedAlert,
+    dismissHandRaisedAlert,
+    moderationNotice,
+    clearModerationNotice,
+    removedFromMeeting,
+    meetingEndedByHost,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage,
     startLocalMedia,
     stopLocalMedia,
     toggleAudio,
     toggleVideo,
     startScreenShare,
     stopScreenShare,
+    toggleRaiseHand,
+    sendReaction,
+    sendChatMessage,
     joinMeetingRoom,
     leaveMeeting,
-    admitUser,
-    rejectUser,
-    admitAllUsers,
+    admitParticipant,
+    rejectParticipant,
+    admitAll,
     muteParticipant,
-    lowerParticipantHand,
+    muteAll,
     removeParticipant,
-    makeCoHost,
+    assignCoHost,
     removeCoHost,
-    toggleLockMeeting,
-    toggleScreenShareSetting,
-    endMeetingForEveryone,
-    socket,
+    lockMeeting,
+    toggleScreenSharePermission,
+    endMeetingForAll,
+    lowerParticipantHand,
+    lowerAllHands,
+    activityToasts,
+    dismissActivityToast,
+    // Phase 2: Host controls & waiting room runtime toggle
+    waitingRoomEnabled,
+    toggleWaitingRoom,
+    transferHost,
+    // Phase 3: Network Quality Indicators
+    networkQuality,
+    remoteQualityMap,
+    // Phase 5: Server-wide recording broadcast
+    isMeetingRecorded,
+    startMeetingRecordingBroadcast,
+    stopMeetingRecordingBroadcast,
+    // Phase 6: Live captions stream
+    liveCaptions,
+    sendLiveCaption,
+    // Phase 8: Breakout rooms
+    breakoutRooms,
+    activeBreakoutId,
+    activeBreakoutName,
+    breakoutAssignments,
+    breakoutAnnouncement,
+    breakoutOpenStatus,
+    createBreakoutRooms,
+    assignBreakoutParticipants,
+    openAllBreakoutRooms,
+    joinBreakoutRoom,
+    leaveBreakoutRoom,
+    closeAllBreakoutRooms,
+    broadcastBreakoutAnnouncement,
+    localSocketId,
   } = useWebRTC();
 
-  // Pre-join video element ref
-  const preJoinVideoRef = useRef(null);
+  // Role and moderation resolution
+  const isHost = role === 'HOST' || role === 'host' || meeting?.hostId === user?.firebaseUid;
+  const isModerator = isHost || role === 'CO_HOST' || role === 'co-host';
 
-  // 1. Fetch meeting record from database
+  // Live Polls state and real-time synchronization
+  const canonicalMeetingId = meeting?.meetingId || meeting?.meetingCode || meetingId;
+  const {
+    polls,
+    loading: loadingPolls,
+    error: pollsError,
+    clearError: clearPollsError,
+    newPollToast,
+    dismissNewPollToast,
+    unvotedActivePollsCount,
+    createPoll,
+    castVote,
+    launchPoll,
+    closePoll,
+    toggleLiveResults,
+    deletePoll,
+  } = useMeetingPolls({
+    meetingId: canonicalMeetingId,
+    currentUserId,
+    currentUser: {
+      userId: currentUserId,
+      name: displayName,
+      email: user?.email || '',
+      role,
+    },
+    isHost: isModerator,
+  });
+
+  // AI summary state & refs for automatic PDF report generation upon meeting cut
+  const [aiSummaryData, setAiSummaryData] = useState(null);
+  const aiSummaryRef = useRef(null);
+  const hasAutoDownloadedPdfRef = useRef(false);
+
+  // Sync refs to avoid stale closures in event handlers
+  const transcriptsRef = useRef(transcripts);
+  useEffect(() => {
+    transcriptsRef.current = transcripts;
+  }, [transcripts]);
+
+  const interimTextRef = useRef(interimText);
+  useEffect(() => {
+    interimTextRef.current = interimText;
+  }, [interimText]);
+
+  const chatMessagesRef = useRef(chatMessages);
+  useEffect(() => {
+    chatMessagesRef.current = chatMessages;
+  }, [chatMessages]);
+
+  const isTranscribingRef = useRef(isTranscribing);
+  useEffect(() => {
+    isTranscribingRef.current = isTranscribing;
+  }, [isTranscribing]);
+
+  const remoteParticipantsRef = useRef(remoteParticipants);
+  useEffect(() => {
+    remoteParticipantsRef.current = remoteParticipants;
+  }, [remoteParticipants]);
+
+  // Compute formatted meeting duration
+  const meetingDurationFormatted = useMemo(() => {
+    const durationSecs = Math.max(0, Math.floor((Date.now() - callStartTime) / 1000));
+    const mins = Math.floor(durationSecs / 60);
+    const secs = durationSecs % 60;
+    return `${mins}m ${secs}s`;
+  }, [callStartTime]);
+
+  // Automatically generate & download the comprehensive PDF report when meeting ends/cuts
+  const triggerAutoPdfDownload = useCallback(() => {
+    if (hasAutoDownloadedPdfRef.current) return;
+
+    let currentTranscripts = [...(transcriptsRef.current || [])];
+    // If there is an active interim spoken text that hadn't finalized, append it
+    if (interimTextRef.current && interimTextRef.current.trim()) {
+      currentTranscripts.push({
+        id: `interim_${Date.now()}`,
+        speaker: displayName || 'Speaker',
+        text: interimTextRef.current.trim(),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const currentChat = chatMessagesRef.current || [];
+
+    // Trigger auto-download if conversation transcripts exist or chat messages were sent,
+    // or if live transcription was active during the call
+    if (currentTranscripts.length > 0 || currentChat.length > 0 || isTranscribingRef.current) {
+      hasAutoDownloadedPdfRef.current = true;
+
+      const durationSecs = Math.max(0, Math.floor((Date.now() - callStartTime) / 1000));
+      const mins = Math.floor(durationSecs / 60);
+      const secs = durationSecs % 60;
+      const durationFormatted = `${mins}m ${secs}s`;
+
+      const participantsList = Array.from(remoteParticipantsRef.current.values()).map(
+        (p) => p.user?.name || 'Participant'
+      );
+      if (displayName) {
+        participantsList.unshift(displayName);
+      }
+
+      downloadMeetingReportPdf({
+        meeting: meeting || { title: 'Live Meeting', meetingCode: meetingId },
+        transcripts: currentTranscripts,
+        aiSummary: aiSummaryRef.current || aiSummaryData,
+        chatMessages: currentChat,
+        participants: participantsList,
+        durationFormatted,
+        hostName: (role === 'HOST' || role === 'host' || meeting?.hostId === user?.firebaseUid)
+          ? displayName
+          : (meeting?.hostName || 'Meeting Organizer'),
+        currentUser: user,
+      });
+    }
+  }, [callStartTime, displayName, role, meeting, meetingId, user, aiSummaryData]);
+
+  // Auto-download PDF when meeting is cut remotely (e.g. host ended meeting or user was removed)
+  useEffect(() => {
+    if (removedFromMeeting || meetingEndedByHost) {
+      triggerAutoPdfDownload();
+    }
+  }, [removedFromMeeting, meetingEndedByHost, triggerAutoPdfDownload]);
+
+  // Auto-download PDF before page unload if active transcripts exist
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      triggerAutoPdfDownload();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [triggerAutoPdfDownload]);
+
+  // Handle Recording start/stop with server notification
+  const handleStartRecording = async () => {
+    const started = await startRecording();
+    if (started) {
+      startMeetingRecordingBroadcast(displayName);
+    }
+  };
+
+  const handleStopRecording = () => {
+    stopRecording();
+    stopMeetingRecordingBroadcast();
+  };
+
+  // Handle live captions toggle & language change
+  const handleToggleCaptions = () => {
+    if (captionsEnabled) {
+      stopTranscription();
+      setCaptionsEnabled(false);
+    } else {
+      setCaptionsEnabled(true);
+      startTranscription(captionLanguage, (text, isFinal, lang) => {
+        sendLiveCaption(text, lang);
+      });
+    }
+  };
+
+  const handleCaptionLanguageChange = (newLang) => {
+    setCaptionLanguage(newLang);
+    if (captionsEnabled) {
+      stopTranscription();
+      startTranscription(newLang, (text, isFinal, lang) => {
+        sendLiveCaption(text, lang);
+      });
+    }
+  };
+
+  const preJoinVideoRef = useRef(null);
+  const previousMessagesCountRef = useRef(0);
+
+  // 1. Fetch meeting record
   useEffect(() => {
     const fetchMeeting = async () => {
       setLoadingMeeting(true);
@@ -105,7 +410,9 @@ export const MeetingRoomPage = () => {
         const data = await meetingService.getMeetingDetails(meetingId);
         if (data) {
           setMeeting(data);
-          // If no passcode required or user is the host, verify passcode automatically
+          if (typeof data.activeParticipantsCount === 'number') {
+            setActiveParticipantCount(data.activeParticipantsCount);
+          }
           if (!data.passcode || data.hostId === user?.firebaseUid) {
             setPasscodeVerified(true);
           }
@@ -125,14 +432,92 @@ export const MeetingRoomPage = () => {
     }
   }, [meetingId, user]);
 
-  // Set initial display name when user loads
   useEffect(() => {
-    if (user?.name) {
+    if (user?.name && !hasManuallyEditedName && !displayName) {
       setDisplayName(user.name);
     }
-  }, [user]);
+  }, [user, hasManuallyEditedName, displayName]);
 
-  // 2. Initialize Camera & Mic preview on Pre-Join screen
+  // Real-time participant presence subscription while on pre-join screen
+  useEffect(() => {
+    if (!meetingId || inCall) return;
+
+    let socket = null;
+    let pollInterval = null;
+
+    try {
+      socket = connectSocket();
+
+      const handlePresenceUpdate = (payload) => {
+        if (!payload) return;
+        const targetMeeting = meeting?.meetingId || meeting?.meetingCode || meetingId;
+        const normalizedTarget = String(targetMeeting).trim().toLowerCase().replace(/[\s-]/g, '');
+        const incomingId = String(payload.meetingId || payload.canonicalId || '').trim().toLowerCase().replace(/[\s-]/g, '');
+
+        if (!incomingId || incomingId === normalizedTarget || incomingId === String(meetingId).trim().toLowerCase().replace(/[\s-]/g, '')) {
+          const newCount = typeof payload.count === 'number' ? payload.count : (payload.activeParticipantsCount ?? 0);
+          setActiveParticipantCount(newCount);
+        }
+      };
+
+      socket.on('meeting-presence-update', handlePresenceUpdate);
+      socket.on('participant-count-update', handlePresenceUpdate);
+
+      // Subscribe to real-time room presence updates
+      socket.emit('subscribe-meeting-presence', { meetingId });
+
+      // Request current live count immediately
+      socket.emit('get-participant-count', { meetingId }, (resp) => {
+        if (resp && typeof resp.count === 'number') {
+          setActiveParticipantCount(resp.count);
+        }
+      });
+    } catch (err) {
+      console.warn('[MeetingRoomPage] Socket presence subscription notice:', err);
+    }
+
+    // Polling fallback to guarantee continuous accuracy
+    pollInterval = setInterval(async () => {
+      try {
+        const count = await meetingService.getParticipantCount(meetingId);
+        if (typeof count === 'number') {
+          setActiveParticipantCount(count);
+        }
+      } catch {
+        // silent fallback
+      }
+    }, 4000);
+
+    return () => {
+      if (pollInterval) clearInterval(pollInterval);
+      if (socket) {
+        socket.emit('unsubscribe-meeting-presence', { meetingId });
+        socket.off('meeting-presence-update');
+        socket.off('participant-count-update');
+      }
+    };
+  }, [meetingId, inCall, meeting]);
+
+  // Track unread chat messages when chat drawer is closed
+  useEffect(() => {
+    if (chatOpen) {
+      setUnreadCount(0);
+    } else if (chatMessages.length > previousMessagesCountRef.current) {
+      const diff = chatMessages.length - previousMessagesCountRef.current;
+      setUnreadCount((prev) => prev + diff);
+    }
+    previousMessagesCountRef.current = chatMessages.length;
+  }, [chatMessages, chatOpen]);
+
+  // Handle session expiration cleanup
+  useEffect(() => {
+    if (sessionExpiredMessage) {
+      setInCall(false);
+      sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
+    }
+  }, [sessionExpiredMessage, meetingId]);
+
+  // 2. Pre-Join Camera Preview setup
   useEffect(() => {
     let isMounted = true;
 
@@ -155,55 +540,20 @@ export const MeetingRoomPage = () => {
     };
   }, [inCall, startLocalMedia]);
 
-  // Attach local stream to pre-join video preview
   useEffect(() => {
     if (preJoinVideoRef.current && localStream && !inCall) {
       preJoinVideoRef.current.srcObject = localStream;
     }
   }, [localStream, inCall]);
 
-  // Fetch initial chat messages from MongoDB when joining call
-  useEffect(() => {
-    if (inCall && meetingId) {
-      meetingService.getMeetingMessages(meetingId).then((msgs) => {
-        if (Array.isArray(msgs) && msgs.length > 0) {
-          setChatMessages(msgs);
-        }
-      }).catch((e) => console.warn('Could not fetch past chat messages:', e));
-    }
-  }, [inCall, meetingId]);
-
-  // 3. Listen to in-meeting socket broadcasts: chat, reactions, raised hands
-  useEffect(() => {
-    if (!socket || !inCall) return;
-
-    // Chat message received
-    const handleChatMessage = (msg) => {
-      setChatMessages((prev) => [...prev, msg]);
-      if (!chatOpen) {
-        setUnreadCount((prev) => prev + 1);
-      }
-    };
-
-    // Reaction received (floating animation)
-    const handleReaction = ({ reaction, userName, id }) => {
-      setFloatingReactions((prev) => [...prev, { id, reaction, userName }]);
-      setTimeout(() => {
-        setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
-      }, 3500);
-    };
-
-    socket.on('receive-chat-message', handleChatMessage);
-    socket.on('receive-reaction', handleReaction);
-
-    return () => {
-      socket.off('receive-chat-message', handleChatMessage);
-      socket.off('receive-reaction', handleReaction);
-    };
-  }, [socket, inCall, chatOpen]);
-
-  // Handle Join button click from Pre-Join Screen
+  // Handle Joining Call from Pre-Join Screen
   const handleJoinMeeting = async () => {
+    const trimmedName = displayName.trim();
+    if (!trimmedName) {
+      setNameError('Please enter your display name before joining.');
+      return;
+    }
+
     if (meeting?.passcode && !passcodeVerified) {
       if (passcode.trim() !== meeting.passcode.trim()) {
         setPasscodeError('Invalid meeting passcode.');
@@ -212,76 +562,208 @@ export const MeetingRoomPage = () => {
       setPasscodeVerified(true);
     }
 
+    // Unlock Web Audio context on user join action
+    soundService.unlock();
+
     setInCall(true);
 
+    const isMeetingCreator = meeting?.hostId === user?.firebaseUid;
+    const isHostingIdentity = isMeetingCreator;
+
+    const resolvedLocalPhoto =
+      user?.profilePhoto ||
+      user?.photoURL ||
+      user?.photo ||
+      user?.picture ||
+      user?.avatar ||
+      '';
+
     const userProfile = {
-      userId: user?.firebaseUid || 'user-' + Date.now(),
-      name: displayName.trim() || user?.name || 'Participant',
-      email: user?.email || '',
-      profilePhoto: user?.profilePhoto || '',
-      role: meeting?.hostId === user?.firebaseUid ? 'HOST' : 'PARTICIPANT',
+      userId: currentUserId,
+      name: trimmedName,
+      email: user?.email || `${trimmedName.toLowerCase().replace(/\s+/g, '')}@meetflow.io`,
+      profilePhoto: resolvedLocalPhoto,
+      photoURL: resolvedLocalPhoto,
+      photo: resolvedLocalPhoto,
+      role: isHostingIdentity ? 'HOST' : 'PARTICIPANT',
     };
 
-    await joinMeetingRoom(meetingId, userProfile);
+    const targetRoomId = meeting?.meetingId || meeting?.meetingCode || meetingId;
+    await joinMeetingRoom(targetRoomId, userProfile);
   };
 
-  // Handle Leave button click
-  const handleLeaveMeeting = () => {
+  const handleLeaveMeeting = async () => {
+    triggerAutoPdfDownload();
+    sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
+    if (isRecording) {
+      stopRecording();
+    }
+    if (isTranscribing) {
+      stopTranscription();
+    }
     leaveMeeting();
-    navigate('/dashboard');
+    navigate('/history');
   };
 
-  // Toggle Hand Raise
-  const handleToggleHand = () => {
-    const nextState = !isHandRaised;
-    setIsHandRaised(nextState);
-    if (socket) {
-      socket.emit('raise-hand', {
-        meetingId,
-        isHandRaised: nextState,
-      });
+  const handleEndMeetingForAll = async () => {
+    triggerAutoPdfDownload();
+    if (isRecording) {
+      stopRecording();
     }
-  };
-
-  // Send Reaction
-  const handleSendReaction = (reaction) => {
-    if (socket) {
-      socket.emit('send-reaction', {
-        meetingId,
-        reaction,
-      });
+    if (isTranscribing) {
+      stopTranscription();
     }
-  };
-
-  // Send Chat message (supports public & private messages)
-  const handleSendMessage = ({ text, recipientUserId, recipientName }) => {
-    if (socket) {
-      socket.emit('send-chat-message', {
-        meetingId,
-        text,
-        recipientUserId,
-        recipientName,
-      });
+    try {
+      if (meeting) {
+        const allParticipants = Array.from(remoteParticipants.values()).map((p) => ({
+          userId: p.user?.userId || '',
+          email: p.user?.email || '',
+          name: p.user?.name || 'Participant',
+          role: p.user?.role || 'attendee',
+        }));
+        allParticipants.push({
+          userId: user?.firebaseUid || '',
+          email: user?.email || '',
+          name: displayName || user?.name || 'Host',
+          role: 'host',
+        });
+        await meetingService.endMeeting(meeting.meetingId || meetingId, {
+          participants: allParticipants,
+        });
+      }
+    } catch (e) {
+      console.warn('Meeting end record notice:', e);
     }
+    endMeetingForAll();
+    navigate('/history');
   };
 
-  // Copy Meeting Link
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  // Loading state
+  // Compute ordered Hand Raised Queue (FIFO: First person to raise hand is #1 and at the top)
+  // Must be declared at top of component before any early returns to follow React Rules of Hooks
+  const handRaisedQueue = useMemo(() => {
+    const queue = [];
+
+    // Local user
+    if (isHandRaised) {
+      queue.push({
+        socketId: 'local',
+        isLocal: true,
+        name: displayName,
+        photo: user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || '',
+        handRaisedAt: localHandRaisedAt || Date.now(),
+        role,
+      });
+    }
+
+    // Remote participants
+    remoteParticipants.forEach((p, sId) => {
+      if (p.user?.isHandRaised) {
+        queue.push({
+          socketId: sId,
+          isLocal: false,
+          name: p.user?.name || 'Participant',
+          photo: p.user?.profilePhoto || p.user?.photoURL || p.user?.photo || p.user?.picture || p.user?.avatar || p.photo || '',
+          handRaisedAt: p.user?.handRaisedAt || 0,
+          role: p.user?.role || 'attendee',
+        });
+      }
+    });
+
+    // Sort chronologically ascending: earliest timestamp first!
+    queue.sort((a, b) => (a.handRaisedAt || 0) - (b.handRaisedAt || 0));
+
+    // Map with 1-based order index (#1, #2, #3...)
+    return queue.map((item, index) => ({
+      ...item,
+      order: index + 1,
+    }));
+  }, [isHandRaised, localHandRaisedAt, displayName, user?.profilePhoto, role, remoteParticipants]);
+
+  const handRaisedOrderMap = useMemo(() => {
+    const map = new Map();
+    handRaisedQueue.forEach((item) => {
+      map.set(item.socketId, item.order);
+    });
+    return map;
+  }, [handRaisedQueue]);
+
+  // Deduplicated list of remote participants (guarantees zero duplicate tiles)
+  const remoteList = useMemo(() => {
+    const list = [];
+    const seenUserIds = new Set();
+
+    for (const p of remoteParticipants.values()) {
+      if (!p || !p.socketId) continue;
+      // Exclude self if socketId matches local socket
+      if (localSocketId && p.socketId === localSocketId) continue;
+
+      const pUid = p.user?.userId;
+      // Exclude self if userId matches local user
+      if (pUid && currentUserId && pUid === currentUserId) continue;
+
+      // Deduplicate by userId if present, otherwise by socketId
+      const dedupeKey = pUid || p.socketId;
+      if (seenUserIds.has(dedupeKey)) continue;
+      seenUserIds.add(dedupeKey);
+
+      list.push(p);
+    }
+    return list;
+  }, [remoteParticipants, currentUserId, localSocketId]);
+
+  const totalCount = 1 + remoteList.length;
+
+  // Local participant representation for ParticipantGrid
+  const localParticipant = useMemo(() => {
+    const resolvedLocalPhoto =
+      user?.profilePhoto ||
+      user?.photoURL ||
+      user?.photo ||
+      user?.picture ||
+      user?.avatar ||
+      '';
+
+    return {
+      socketId: 'local',
+      userId: currentUserId,
+      name: displayName || 'You',
+      photo: resolvedLocalPhoto,
+      profilePhoto: resolvedLocalPhoto,
+      photoURL: resolvedLocalPhoto,
+      isLocal: true,
+      stream: localStream,
+      role,
+      isAudioMuted,
+      isVideoMuted,
+      isScreenSharing,
+      isHandRaised,
+    };
+  }, [currentUserId, displayName, user, localStream, role, isAudioMuted, isVideoMuted, isScreenSharing, isHandRaised]);
+
+  // If the pinned participant leaves, restore normal grid automatically
+  useEffect(() => {
+    if (!pinnedSocketId) return;
+    if (pinnedSocketId === 'local') return;
+    const isStillPresent = remoteList.some((p) => p.socketId === pinnedSocketId || p.user?.userId === pinnedSocketId);
+    if (!isStillPresent) {
+      setPinnedSocketId(null);
+    }
+  }, [pinnedSocketId, remoteList]);
+
   if (loadingMeeting) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
-        <LoadingSpinner size="lg" text="Verifying meeting room credentials..." />
+        <LoadingSpinner size="lg" text="Verifying meeting credentials..." />
       </div>
     );
   }
 
-  // Error state
   if (meetingError || !meeting) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
@@ -301,19 +783,76 @@ export const MeetingRoomPage = () => {
     );
   }
 
-  const isHost = meeting.hostId === user?.firebaseUid || userRole === 'HOST';
+  if (sessionExpiredMessage) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
+        <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto mb-4 shadow-lg shadow-amber-500/5">
+          <Clock className="w-8 h-8" />
+        </div>
+        <h1 className="text-xl font-bold mb-2">Meeting Session Ended</h1>
+        <p className="text-xs text-slate-400 max-w-sm mb-6 leading-relaxed">
+          {sessionExpiredMessage}
+        </p>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => {
+              clearSessionExpiredMessage();
+              sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
+              navigate('/dashboard');
+            }}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition cursor-pointer border border-white/10"
+          >
+            <Home className="w-4 h-4" />
+            <span>Return to Dashboard</span>
+          </button>
+          {meeting?.status !== 'completed' && meeting?.status !== 'cancelled' && (
+            <button
+              onClick={() => {
+                clearSessionExpiredMessage();
+                sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
+                setInCall(false);
+              }}
+              className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition cursor-pointer shadow-lg shadow-indigo-600/20"
+            >
+              <span>Join Meeting Again</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (meetingLockedError) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-16 h-16 rounded-2xl bg-amber-950/80 border border-amber-800 text-amber-400 flex items-center justify-center mx-auto mb-4">
+          <Lock className="w-8 h-8" />
+        </div>
+        <h1 className="text-xl font-bold mb-2">Meeting is Locked</h1>
+        <p className="text-xs text-slate-400 max-w-sm mb-6">
+          {meetingLockedError}
+        </p>
+        <button
+          onClick={() => navigate('/dashboard')}
+          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition cursor-pointer"
+        >
+          Return to Dashboard
+        </button>
+      </div>
+    );
+  }
+
   const isCancelled = meeting.status === 'cancelled';
 
-  // If meeting was cancelled by host
   if (isCancelled) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
         <div className="w-16 h-16 rounded-2xl bg-rose-950/80 border border-rose-800 text-rose-400 flex items-center justify-center mx-auto mb-4">
           <AlertCircle className="w-8 h-8" />
         </div>
-        <h2 className="text-xl font-bold mb-2">Meeting Cancelled</h2>
+        <h1 className="text-xl font-bold mb-2">Meeting Cancelled</h1>
         <p className="text-xs text-slate-400 max-w-sm mb-6">
-          This meeting session was cancelled by the host.
+          This meeting was cancelled by the host.
         </p>
         <button
           onClick={() => navigate('/dashboard')}
@@ -325,55 +864,110 @@ export const MeetingRoomPage = () => {
     );
   }
 
-  // If kicked or meeting ended by host
-  if (kickedMessage || meetingEndedMessage) {
+  // Completed meeting screen
+  if (meeting.status === 'completed') {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center animate-fadeIn">
-        <div className="w-16 h-16 rounded-2xl bg-rose-950/80 border border-rose-800 text-rose-400 flex items-center justify-center mx-auto mb-4">
-          <PhoneOff className="w-8 h-8" />
+        <div className="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 text-indigo-400 flex items-center justify-center mx-auto mb-4 shadow-lg shadow-indigo-500/5">
+          <Clock className="w-8 h-8" />
         </div>
-        <h2 className="text-xl font-bold mb-2">
-          {kickedMessage ? 'Removed from Meeting' : 'Meeting Ended'}
-        </h2>
+        <h1 className="text-xl font-bold mb-2">Meeting Concluded</h1>
         <p className="text-xs text-slate-400 max-w-sm mb-6">
-          {kickedMessage || meetingEndedMessage}
+          This meeting was ended earlier. You can reopen the room to start collaborating again.
         </p>
-        <button
-          onClick={() => navigate('/dashboard')}
-          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition cursor-pointer"
-        >
-          Return to Dashboard
-        </button>
+        <div className="flex flex-col sm:flex-row items-center gap-3">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await meetingService.reopenMeeting(meeting.meetingId || meeting.meetingCode || meetingId);
+              } catch (e) {
+                console.warn('[Meeting] Reopen meeting notice:', e);
+              }
+              setMeeting((prev) => ({ ...prev, status: 'active' }));
+              setInCall(false);
+            }}
+            className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-indigo-600/25 active:scale-[0.98]"
+          >
+            <Video className="w-4 h-4" />
+            <span>Reopen & Join Meeting</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard')}
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition cursor-pointer"
+          >
+            Return to Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/history')}
+            className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-slate-800 hover:bg-slate-800 text-slate-400 text-xs font-medium transition cursor-pointer"
+          >
+            Meeting History
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // External Provider Link Screen (Mode A)
+  if (meeting.meetingProvider === 'external' && meeting.externalMeetingUrl) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-16 h-16 rounded-2xl bg-indigo-950/80 border border-indigo-800 text-indigo-400 flex items-center justify-center mx-auto mb-4">
+          <ExternalLink className="w-8 h-8" />
+        </div>
+        <h1 className="text-xl font-bold mb-2">{meeting.title}</h1>
+        <p className="text-xs text-slate-400 max-w-md mb-6">
+          This meeting is hosted using an external provider ({meeting.externalMeetingUrl.includes('meet.google') ? 'Google Meet' : meeting.externalMeetingUrl.includes('zoom.us') ? 'Zoom' : 'External Room'}).
+        </p>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <a
+            href={meeting.externalMeetingUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-md"
+          >
+            <span>Open Provider Meeting</span>
+            <ExternalLink className="w-4 h-4" />
+          </a>
+          <button
+            onClick={() => navigate('/dashboard')}
+            className="px-5 py-2.5 rounded-xl border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition cursor-pointer"
+          >
+            Back to Dashboard
+          </button>
+        </div>
       </div>
     );
   }
 
   // ==========================================
-  // VIEW: WAITING ROOM SCREEN
+  // VIEW 1: WAITING ROOM SCREEN
   // ==========================================
   if (inWaitingRoom) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center relative overflow-hidden animate-fadeIn">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-indigo-950 border border-indigo-800/80 text-indigo-400 flex items-center justify-center mx-auto">
-            <Shield className="w-8 h-8 animate-pulse" />
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-center items-center p-6 text-center font-sans">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-6 animate-fadeIn">
+          <div className="w-16 h-16 rounded-2xl bg-indigo-950/80 text-indigo-400 border border-indigo-800/80 flex items-center justify-center mx-auto shadow-md">
+            <Hourglass className="w-8 h-8 animate-spin" />
           </div>
 
           <div>
-            <span className="text-[10px] font-bold uppercase tracking-wider bg-indigo-950 text-indigo-300 px-3 py-1 rounded-full border border-indigo-800/80">
-              Waiting Room
-            </span>
-            <h2 className="text-xl font-bold text-white mt-3">
-              {meeting.title}
+            <h2 className="text-xl font-bold text-white mb-2">
+              Waiting for the Host to Admit You
             </h2>
-            <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              {waitingRoomMessage || 'Please wait, the meeting host will let you in soon.'}
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {waitingRoomMessage || 'Please wait, the meeting host will let you in shortly.'}
             </p>
           </div>
 
-          <div className="p-4 rounded-2xl bg-slate-800/50 border border-slate-700/60 text-xs text-slate-300 flex items-center justify-between">
-            <span className="text-slate-400">Host:</span>
-            <span className="font-semibold">{meeting.hostName || meeting.host?.name}</span>
+          <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/60 text-xs text-left space-y-1">
+            <p className="font-semibold text-white truncate">{meeting.title}</p>
+            <p className="text-slate-400">
+              Host: <span className="text-slate-300">{meeting.hostName || meeting.host?.name}</span>
+            </p>
           </div>
 
           <button
@@ -389,7 +983,7 @@ export const MeetingRoomPage = () => {
   }
 
   // ==========================================
-  // VIEW 1: PRE-JOIN SCREEN
+  // VIEW 2: PRE-JOIN SCREEN
   // ==========================================
   if (!inCall) {
     return (
@@ -429,8 +1023,17 @@ export const MeetingRoomPage = () => {
             </button>
 
             <button
+              onClick={() => setSoundSettingsOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition cursor-pointer"
+              title="Meeting sound settings"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
+              <span className="hidden sm:inline">Sounds</span>
+            </button>
+
+            <button
               onClick={() => navigate('/dashboard')}
-              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900 transition cursor-pointer"
+              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900 transition"
               title="Dashboard"
             >
               <Home className="w-4 h-4" />
@@ -459,7 +1062,11 @@ export const MeetingRoomPage = () => {
                 {isVideoMuted && (
                   <div className="flex flex-col items-center gap-3 animate-fadeIn">
                     <UserAvatar
-                      user={{ name: displayName, profilePhoto: user?.profilePhoto }}
+                      user={{
+                        name: displayName,
+                        profilePhoto: user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || '',
+                      }}
+                      photo={user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || ''}
                       size="xl"
                       showStatus={false}
                     />
@@ -506,8 +1113,9 @@ export const MeetingRoomPage = () => {
               )}
             </div>
 
-            {/* Right Column: Pre-Join Settings, Display Name, Passcode & Join Button */}
+            {/* Right Column: Pre-Join Settings, Display Name, Participant Count & Join Button */}
             <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 space-y-5 shadow-xl">
+              {/* 1 & 2. Ready to join? & explanatory text */}
               <div>
                 <h2 className="text-xl font-bold text-white mb-1">Ready to join?</h2>
                 <p className="text-xs text-slate-400">
@@ -515,7 +1123,7 @@ export const MeetingRoomPage = () => {
                 </p>
               </div>
 
-              {/* Display Name Input */}
+              {/* 3, 4 & 5. YOUR DISPLAY NAME label, input, and existing participants count directly below */}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                   Your Display Name
@@ -524,10 +1132,33 @@ export const MeetingRoomPage = () => {
                   type="text"
                   required
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => {
+                    setDisplayName(e.target.value);
+                    setHasManuallyEditedName(true);
+                    if (nameError) setNameError('');
+                  }}
                   placeholder="Enter your name"
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                  className="w-full px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition"
                 />
+                {nameError && (
+                  <p className="text-xs text-rose-400 mt-1">{nameError}</p>
+                )}
+
+                {/* Existing Participants Count directly below the display name input */}
+                <div className="mt-3 flex items-center gap-2 text-xs text-slate-300 font-medium">
+                  <span>
+                    {activeParticipantCount === 0
+                      ? '👥 No participants have joined yet'
+                      : activeParticipantCount === 1
+                      ? '👥 1 person already in this meeting'
+                      : `👥 ${activeParticipantCount} people already in this meeting`}
+                  </span>
+                  {activeParticipantCount > 0 && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                      Live
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Passcode Protection if meeting requires one */}
@@ -560,12 +1191,12 @@ export const MeetingRoomPage = () => {
               {meeting.settings?.waitingRoom && !isHost && (
                 <div className="p-3 rounded-2xl bg-indigo-950/40 border border-indigo-900/60 text-xs flex items-center gap-2 text-indigo-300">
                   <Shield className="w-4 h-4 text-indigo-400 shrink-0" />
-                  <span>Waiting room is enabled by host.</span>
+                  <span>Waiting room is enabled. Host will admit you.</span>
                 </div>
               )}
 
-              {/* Action Buttons: Join and Leave */}
-              <div className="space-y-2.5 pt-2">
+              {/* 6 & 7. Action Buttons: Join Meeting & Cancel & Return to Dashboard */}
+              <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
                   onClick={handleJoinMeeting}
@@ -596,91 +1227,212 @@ export const MeetingRoomPage = () => {
   }
 
   // ==========================================
-  // VIEW 2: LIVE MEETING SCREEN
+  // VIEW 3: LIVE MEETING SCREEN
   // ==========================================
-  const remoteList = Array.from(remoteParticipants.values());
-  const totalCount = 1 + remoteList.length;
+  // Detect if local or any remote user is sharing screen
+  const remotePresenter = remoteList.find((p) => p.isScreenSharing);
+  const isPresenting = isScreenSharing || Boolean(remotePresenter);
 
-  // Compute responsive grid layout based on number of participants
-  const getGridClass = () => {
-    if (totalCount === 1) return 'grid-cols-1 max-w-3xl';
-    if (totalCount === 2) return 'grid-cols-1 md:grid-cols-2 max-w-5xl';
-    if (totalCount <= 4) return 'grid-cols-1 sm:grid-cols-2 max-w-6xl';
-    if (totalCount <= 6) return 'grid-cols-2 lg:grid-cols-3 max-w-7xl';
-    return 'grid-cols-2 md:grid-cols-3 lg:grid-cols-4 max-w-7xl';
-  };
+  const activePresenter = isScreenSharing
+    ? {
+        isLocal: true,
+        stream: screenStream || localStream,
+        name: displayName,
+        photo: user?.profilePhoto,
+        role,
+      }
+    : remotePresenter
+    ? {
+        isLocal: false,
+        stream: remotePresenter.stream,
+        name: remotePresenter.user?.name || 'Participant',
+        photo: remotePresenter.user?.profilePhoto,
+        role: remotePresenter.user?.role || (remotePresenter.user?.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT'),
+      }
+    : null;
 
   return (
-    <div className="h-screen w-screen bg-slate-950 text-white flex flex-col justify-between relative overflow-hidden select-none font-sans">
-      {/* Top Bar */}
+    <div className="h-screen w-screen bg-[#121314] text-white flex flex-col justify-between relative overflow-hidden select-none font-sans">
+      {/* Google Meet Top Bar (Time | Title ⓘ + Hand Raised Queue Dropdown + Recording & Breakout Badges) */}
       <MeetingTopBar
-        title={meeting.title}
-        meetingId={meeting.meetingId || meeting.meetingCode}
-        connectionStatus={connectionStatus}
+        title={meeting.title || meeting.meetingCode || 'Instant Meeting'}
+        meetingId={meeting.meetingCode || meeting.meetingId}
         onCopyLink={handleCopyLink}
         copiedLink={copiedLink}
+        handRaisedQueue={handRaisedQueue}
+        onLowerHand={lowerParticipantHand}
+        onLowerAllHands={lowerAllHands}
+        onToggleLocalHand={toggleRaiseHand}
+        canModerate={role === 'HOST' || role === 'host' || role === 'CO_HOST' || role === 'co-host'}
+        participantsCount={totalCount}
+        onToggleParticipants={() => setParticipantsOpen(!participantsOpen)}
+        isRecording={isRecording || isMeetingRecorded}
+        activeBreakoutName={activeBreakoutName}
       />
 
-      {/* Floating Animated Reactions */}
-      <div className="absolute inset-0 pointer-events-none z-50 overflow-hidden">
-        {floatingReactions.map((r) => (
-          <div
-            key={r.id}
-            className="absolute bottom-20 left-1/2 -translate-x-1/2 text-4xl animate-bounce flex flex-col items-center"
-            style={{
-              animation: 'bounce 1s infinite, fadeOut 3.5s forwards',
-            }}
+      {/* Breakout Room Status Banner & Return Control */}
+      {activeBreakoutId && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-40 bg-purple-950/90 border border-purple-500/40 text-purple-200 px-4 py-1.5 rounded-full shadow-lg flex items-center gap-3 text-xs backdrop-blur-md animate-fadeIn">
+          <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+          <span className="font-semibold">In Breakout Room: {activeBreakoutName || 'Breakout'}</span>
+          <button
+            type="button"
+            onClick={leaveBreakoutRoom}
+            className="px-2.5 py-0.5 rounded-full bg-purple-600 hover:bg-purple-500 text-white font-medium transition cursor-pointer text-[11px]"
           >
-            <span>{r.reaction}</span>
-            <span className="text-[10px] bg-slate-900/80 text-white px-2 py-0.5 rounded-full mt-1">
-              {r.userName}
-            </span>
-          </div>
-        ))}
-      </div>
+            Return to Main Meeting
+          </button>
+        </div>
+      )}
 
-      {/* Center Main Stage: Video Grid + Side Drawers */}
-      <div className="flex-1 flex min-h-0 relative">
-        <main className="flex-1 p-3 sm:p-4 md:p-6 overflow-y-auto flex items-center justify-center">
-          <div className={`grid gap-3 sm:gap-4 w-full h-full mx-auto auto-rows-fr ${getGridClass()}`}>
-            {/* Local Participant Tile ("You") */}
-            <ParticipantVideoTile
-              stream={localStream}
-              name={displayName}
-              photo={user?.profilePhoto}
-              isLocal={true}
-              isHost={isHost}
-              isAudioMuted={isAudioMuted}
-              isVideoMuted={isVideoMuted}
-              isScreenSharing={isScreenSharing}
-              isHandRaised={isHandRaised}
-              isPinned={pinnedSocketId === 'local'}
-              onPin={() => setPinnedSocketId(pinnedSocketId === 'local' ? null : 'local')}
+      {/* Breakout Announcement Toast */}
+      {breakoutAnnouncement && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 max-w-md w-full bg-indigo-950/95 border border-indigo-500/50 text-indigo-100 p-3 rounded-2xl shadow-2xl flex items-start gap-2.5 backdrop-blur-md animate-bounce">
+          <Megaphone className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+          <div className="text-xs">
+            <span className="font-bold text-indigo-300">Host Announcement: </span>
+            <span>{breakoutAnnouncement}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Host Hand Raised Alert Toast */}
+      {handRaisedAlert && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900 border border-amber-500/80 rounded-2xl px-4 py-2.5 shadow-2xl flex items-center gap-3 animate-fadeIn">
+          <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold">
+            ✋
+          </div>
+          <div className="text-xs">
+            <span className="font-bold text-white">{handRaisedAlert.userName}</span>
+            <span className="text-slate-300"> raised their hand.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              lowerParticipantHand(handRaisedAlert.socketId);
+              dismissHandRaisedAlert();
+            }}
+            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer ml-1"
+          >
+            Lower Hand
+          </button>
+          <button
+            type="button"
+            onClick={dismissHandRaisedAlert}
+            className="p-1 text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Premium Real-Time Floating Emoji Reactions & Bursts Overlay */}
+      <FloatingReactionsOverlay reactions={floatingReactions} />
+
+      {/* Center Main Stage: Screen Share Spotlight + Right Participants Sidebar OR Regular Grid */}
+      <div className="flex-1 flex min-h-0 relative overflow-hidden">
+        <main className="flex-1 p-2 sm:p-3 md:p-4 overflow-hidden flex min-w-0">
+          {isPresenting && activePresenter ? (
+            <div className="flex-1 flex flex-col lg:flex-row gap-3 sm:gap-4 w-full h-full min-w-0 overflow-hidden">
+              {/* Main Presentation Stage (Uncropped full screen with Fullscreen & Maximize controls) */}
+              <ScreenShareStage
+                stream={activePresenter.stream}
+                presenterName={activePresenter.name}
+                presenterPhoto={activePresenter.photo}
+                isLocal={activePresenter.isLocal}
+                role={activePresenter.role}
+                onStopScreenShare={isScreenSharing ? stopScreenShare : null}
+                isSidebarOpen={isRightGalleryOpen}
+                onToggleSidebar={() => setIsRightGalleryOpen(!isRightGalleryOpen)}
+                participantsCount={totalCount}
+              />
+
+              {/* Right Side Gallery (Right baaju me aana chahiye) */}
+              {isRightGalleryOpen && (
+                <aside className="w-full lg:w-72 xl:w-84 shrink-0 flex lg:flex-col gap-3 bg-slate-900/60 backdrop-blur-xl border border-slate-800/80 rounded-3xl p-3 overflow-x-auto lg:overflow-y-auto lg:overflow-x-hidden shadow-2xl max-h-[30vh] lg:max-h-full">
+                  <div className="hidden lg:flex items-center justify-between px-1 pb-1 border-b border-slate-800/60 shrink-0">
+                    <span className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Participants ({totalCount})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsRightGalleryOpen(false)}
+                      className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                      title="Hide Gallery"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex lg:flex-col gap-3 flex-1 min-h-0">
+                    {/* Local User Camera Tile */}
+                    <div className="w-48 sm:w-56 lg:w-full aspect-video rounded-2xl overflow-hidden shadow-md shrink-0">
+                      <ParticipantVideoTile
+                        participantId={currentUserId}
+                        index={0}
+                        stream={localStream}
+                        name={displayName}
+                        photo={user?.profilePhoto || user?.photoURL || user?.photo || user?.picture || user?.avatar || ''}
+                        isLocal={true}
+                        role={role}
+                        isAudioMuted={isAudioMuted}
+                        isVideoMuted={isVideoMuted}
+                        isScreenSharing={false}
+                        isHandRaised={isHandRaised}
+                        handRaisedOrder={handRaisedOrderMap.get('local')}
+                        activeReaction={participantReactions?.get('local')?.reaction}
+                        isPinned={pinnedSocketId === 'local'}
+                        onPin={() => setPinnedSocketId(pinnedSocketId === 'local' ? null : 'local')}
+                        networkQuality={networkQuality}
+                      />
+                    </div>
+
+                    {/* Remote Participants Camera Tiles */}
+                    {remoteList.map((p, idx) => {
+                      const u = p.user || {};
+                      const participantRole = u.role || (u.userId === meeting.hostId ? 'HOST' : 'PARTICIPANT');
+                      const pPhoto = u.profilePhoto || u.photoURL || u.photo || u.picture || u.avatar || p.photo || '';
+
+                      return (
+                        <div key={p.socketId} className="w-48 sm:w-56 lg:w-full aspect-video rounded-2xl overflow-hidden shadow-md shrink-0">
+                          <ParticipantVideoTile
+                            participantId={u.userId || p.socketId}
+                            index={idx + 1}
+                            stream={p.stream}
+                            name={u.name || 'Participant'}
+                            photo={pPhoto}
+                            isLocal={false}
+                            role={participantRole}
+                            isAudioMuted={!p.audioEnabled}
+                            isVideoMuted={!p.videoEnabled}
+                            isScreenSharing={false}
+                            isHandRaised={u.isHandRaised}
+                            handRaisedOrder={handRaisedOrderMap.get(p.socketId)}
+                            activeReaction={participantReactions?.get(p.socketId)?.reaction}
+                            isPinned={pinnedSocketId === p.socketId}
+                            onPin={() => setPinnedSocketId(pinnedSocketId === p.socketId ? null : p.socketId)}
+                            networkQuality={remoteQualityMap?.get(p.socketId)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </aside>
+              )}
+            </div>
+          ) : (
+            <ParticipantGrid
+              localParticipant={localParticipant}
+              remoteList={remoteList}
+              pinnedSocketId={pinnedSocketId}
+              onPin={setPinnedSocketId}
+              handRaisedOrderMap={handRaisedOrderMap}
+              participantReactions={participantReactions}
+              networkQuality={networkQuality}
+              remoteQualityMap={remoteQualityMap}
             />
-
-            {/* Remote Participants Tiles (Real WebRTC streams) */}
-            {remoteList.map((p) => {
-              const u = p.user || {};
-              const isRemoteHost = u.userId === meeting.hostId || u.role === 'HOST';
-
-              return (
-                <ParticipantVideoTile
-                  key={p.socketId}
-                  stream={p.stream}
-                  name={u.name || 'Participant'}
-                  photo={u.profilePhoto}
-                  isLocal={false}
-                  isHost={isRemoteHost}
-                  isAudioMuted={!p.audioEnabled}
-                  isVideoMuted={!p.videoEnabled}
-                  isScreenSharing={p.isScreenSharing}
-                  isHandRaised={u.isHandRaised}
-                  isPinned={pinnedSocketId === p.socketId}
-                  onPin={() => setPinnedSocketId(pinnedSocketId === p.socketId ? null : p.socketId)}
-                />
-              );
-            })}
-          </div>
+          )}
         </main>
 
         {/* In-Meeting Chat Drawer */}
@@ -688,38 +1440,156 @@ export const MeetingRoomPage = () => {
           isOpen={chatOpen}
           onClose={() => setChatOpen(false)}
           messages={chatMessages}
-          onSendMessage={handleSendMessage}
-          currentUser={{ name: displayName, profilePhoto: user?.profilePhoto, userId: user?.firebaseUid }}
-          participants={remoteList}
+          onSendMessage={sendChatMessage}
+          currentUser={{ name: displayName, profilePhoto: user?.profilePhoto, firebaseUid: user?.firebaseUid }}
+          remoteParticipants={remoteParticipants}
         />
 
-        {/* In-Meeting Participants Drawer with Moderation Controls */}
+        {/* In-Meeting Participants Drawer */}
         <InMeetingParticipantsDrawer
           isOpen={participantsOpen}
           onClose={() => setParticipantsOpen(false)}
           localUser={{ name: displayName, profilePhoto: user?.profilePhoto, firebaseUid: user?.firebaseUid }}
+          role={role}
           remoteParticipants={remoteParticipants}
-          hostId={meeting.hostId}
-          userRole={userRole}
+          waitingParticipants={waitingParticipants}
           isMeetingLocked={isMeetingLocked}
           screenShareAllowed={screenShareAllowed}
-          waitingAttendees={waitingAttendees}
+          waitingRoomEnabled={waitingRoomEnabled}
+          onToggleWaitingRoom={toggleWaitingRoom}
+          onTransferHost={transferHost}
+          onOpenBreakoutRooms={() => setBreakoutModalOpen(true)}
           isLocalAudioMuted={isAudioMuted}
           isLocalVideoMuted={isVideoMuted}
           isLocalHandRaised={isHandRaised}
-          onAdmitUser={admitUser}
-          onRejectUser={rejectUser}
-          onAdmitAll={admitAllUsers}
+          handRaisedOrderMap={handRaisedOrderMap}
+          onAdmit={admitParticipant}
+          onReject={rejectParticipant}
+          onAdmitAll={admitAll}
           onMuteParticipant={muteParticipant}
-          onLowerHand={lowerParticipantHand}
+          onMuteAll={muteAll}
           onRemoveParticipant={removeParticipant}
-          onMakeCoHost={makeCoHost}
+          onAssignCoHost={assignCoHost}
           onRemoveCoHost={removeCoHost}
-          onToggleLock={toggleLockMeeting}
-          onToggleScreenShareSetting={toggleScreenShareSetting}
-          onEndMeetingForEveryone={endMeetingForEveryone}
+          onLockMeeting={lockMeeting}
+          onToggleScreenSharePermission={toggleScreenSharePermission}
+          onEndMeetingForAll={handleEndMeetingForAll}
+          onLowerHand={lowerParticipantHand}
+        />
+
+        {/* Live Speech-to-Text Transcripts & AI Summary Drawer */}
+        <InMeetingTranscriptDrawer
+          isOpen={transcriptOpen}
+          onClose={() => setTranscriptOpen(false)}
+          meetingId={meeting?.meetingId || meeting?.meetingCode || meeting?._id || meetingId}
+          meetingTitle={meeting?.title || 'Meeting'}
+          isTranscribing={isTranscribing}
+          isSupported={isTranscriptionSupported}
+          transcripts={transcripts}
+          interimText={interimText}
+          transcriptionError={transcriptionError}
+          chatMessages={chatMessages}
+          participants={Array.from(remoteParticipants.values()).map((p) => p.user?.name || 'Participant')}
+          durationFormatted={meetingDurationFormatted}
+          hostName={isHost ? displayName : (meeting?.hostName || 'Meeting Organizer')}
+          onStartTranscription={startTranscription}
+          onStopTranscription={stopTranscription}
+          onClearTranscripts={clearTranscripts}
+          onAiSummaryUpdate={(summary) => {
+            aiSummaryRef.current = summary;
+            setAiSummaryData(summary);
+          }}
+        />
+
+        {/* Live Polls Drawer */}
+        <InMeetingPollsDrawer
+          isOpen={pollsOpen}
+          onClose={() => setPollsOpen(false)}
+          polls={polls}
+          loading={loadingPolls}
+          error={pollsError}
+          clearError={clearPollsError}
+          isHost={isModerator}
+          onCreatePoll={createPoll}
+          onCastVote={castVote}
+          onLaunchPoll={launchPoll}
+          onClosePoll={closePoll}
+          onToggleLiveResults={toggleLiveResults}
+          onDeletePoll={deletePoll}
+        />
+
+        {/* Live Captions Subtitle Overlay (Hindi & English with Web Speech API & Socket stream) */}
+        <LiveCaptionsOverlay
+          isEnabled={captionsEnabled}
+          onClose={() => {
+            setCaptionsEnabled(false);
+            stopTranscription();
+          }}
+          captions={liveCaptions}
+          interimText={interimText}
+          currentSpeaker={displayName}
+          selectedLanguage={captionLanguage}
+          onLanguageChange={handleCaptionLanguageChange}
+        />
+
+        {/* Breakout Rooms Modal for Host & Attendees */}
+        <BreakoutRoomsModal
+          isOpen={breakoutModalOpen}
+          onClose={() => setBreakoutModalOpen(false)}
+          isHost={isHost}
+          breakoutRooms={breakoutRooms}
+          breakoutAssignments={breakoutAssignments}
+          remoteParticipants={remoteParticipants}
+          activeBreakoutId={activeBreakoutId}
+          activeBreakoutName={activeBreakoutName}
+          breakoutOpenStatus={breakoutOpenStatus}
+          onCreateRooms={createBreakoutRooms}
+          onAssignParticipants={assignBreakoutParticipants}
+          onOpenAll={openAllBreakoutRooms}
+          onCloseAll={closeAllBreakoutRooms}
+          onJoinRoom={joinBreakoutRoom}
+          onLeaveRoom={leaveBreakoutRoom}
+          onBroadcastAnnouncement={broadcastBreakoutAnnouncement}
         />
       </div>
+
+      {/* Floating New Poll Notification Toast for participants */}
+      {newPollToast && !pollsOpen && (
+        <div className="fixed top-20 right-6 z-50 max-w-sm bg-[#1e1f20] border border-indigo-500/40 rounded-2xl p-4 shadow-2xl flex items-start gap-3 backdrop-blur-md animate-fadeIn">
+          <div className="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center shrink-0">
+            <BarChart2 className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+                New Poll Launched
+              </span>
+              <button
+                type="button"
+                onClick={dismissNewPollToast}
+                className="text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs font-semibold text-white mt-1 line-clamp-2">
+              {newPollToast.question}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setPollsOpen(true);
+                dismissNewPollToast();
+              }}
+              className="mt-2.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold rounded-xl transition cursor-pointer flex items-center gap-1.5 shadow-md shadow-indigo-600/30"
+            >
+              <span>Vote in Poll</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Meeting Toolbar */}
       <MeetingToolbar
@@ -729,22 +1599,78 @@ export const MeetingRoomPage = () => {
         isHandRaised={isHandRaised}
         chatOpen={chatOpen}
         participantsOpen={participantsOpen}
+        pollsOpen={pollsOpen}
+        transcriptOpen={transcriptOpen}
+        captionsEnabled={captionsEnabled}
         participantsCount={totalCount}
         unreadMessagesCount={unreadCount}
+        unvotedActivePollsCount={unvotedActivePollsCount}
+        isRecording={isRecording || isMeetingRecorded}
+        recordingDuration={recordingDuration}
+        callStartTime={callStartTime}
+        isHost={isHost}
         onToggleAudio={toggleAudio}
         onToggleVideo={toggleVideo}
         onToggleScreenShare={isScreenSharing ? stopScreenShare : startScreenShare}
-        onToggleHand={handleToggleHand}
-        onSendReaction={handleSendReaction}
-        onToggleChat={() => {
-          setChatOpen(!chatOpen);
-          if (!chatOpen) setUnreadCount(0);
-        }}
+        onToggleHand={toggleRaiseHand}
+        onSendReaction={sendReaction}
+        onToggleChat={() => setChatOpen(!chatOpen)}
         onToggleParticipants={() => setParticipantsOpen(!participantsOpen)}
+        onTogglePolls={() => setPollsOpen(!pollsOpen)}
+        onToggleTranscript={() => setTranscriptOpen(!transcriptOpen)}
+        onToggleCaptions={handleToggleCaptions}
+        onOpenBreakoutRooms={() => setBreakoutModalOpen(true)}
+        onStartRecording={handleStartRecording}
+        onStopRecording={handleStopRecording}
         onLeave={handleLeaveMeeting}
         onCopyLink={handleCopyLink}
         copiedLink={copiedLink}
+        meetingId={meeting.meetingCode || meeting.meetingId}
+        onOpenSoundSettings={() => setSoundSettingsOpen(true)}
       />
+
+      {/* In-Meeting Activity Notification Toasts (Google Meet style) */}
+      <MeetingActivityToasts
+        notifications={activityToasts}
+        onDismiss={dismissActivityToast}
+      />
+
+      {/* Meeting Sound Settings Modal */}
+      <SoundSettingsModal
+        isOpen={soundSettingsOpen}
+        onClose={() => setSoundSettingsOpen(false)}
+      />
+
+      {/* Meeting Exit / Moderation Notice Modal */}
+      {(removedFromMeeting || meetingEndedByHost) && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center space-y-4 shadow-2xl animate-fadeIn">
+            <div className="w-14 h-14 rounded-2xl bg-rose-950/80 border border-rose-800 text-rose-400 flex items-center justify-center mx-auto shadow-md">
+              <AlertCircle className="w-7 h-7" />
+            </div>
+            <h3 className="text-lg font-bold text-white">
+              {removedFromMeeting ? 'Removed from Meeting' : 'Meeting Ended'}
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {moderationNotice ||
+                (removedFromMeeting
+                  ? 'You were removed from this meeting by the host.'
+                  : 'The meeting was ended for everyone by the host.')}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                triggerAutoPdfDownload();
+                clearModerationNotice?.();
+                navigate('/dashboard');
+              }}
+              className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition cursor-pointer shadow-lg shadow-indigo-600/25"
+            >
+              Return to Dashboard
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

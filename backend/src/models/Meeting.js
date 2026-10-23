@@ -115,6 +115,20 @@ const meetingSchema = new mongoose.Schema(
       default: 'upcoming',
       index: true,
     },
+    privacy: {
+      type: String,
+      enum: ['default', 'public', 'busy_only', 'private'],
+      default: 'default',
+    },
+    eventType: {
+      type: String,
+      enum: ['meeting', 'event', 'booking', 'focus'],
+      default: 'meeting',
+    },
+    color: {
+      type: String,
+      default: '#0284c7',
+    },
     settings: {
       waitingRoom: {
         type: Boolean,
@@ -152,8 +166,8 @@ const meetingSchema = new mongoose.Schema(
         },
         status: {
           type: String,
-          enum: ['connected', 'disconnected', 'left'],
-          default: 'connected',
+          enum: ['pending', 'connected', 'disconnected', 'left'],
+          default: 'pending',
         },
         joinedAt: { type: Date },
         leftAt: { type: Date },
@@ -203,6 +217,12 @@ const meetingSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+meetingSchema.index({ hostId: 1, scheduledDate: -1 });
+meetingSchema.index({ 'host.userId': 1, scheduledDate: -1 });
+meetingSchema.index({ 'participants.userId': 1, scheduledDate: -1 });
+meetingSchema.index({ 'participants.email': 1, scheduledDate: -1 });
+meetingSchema.index({ status: 1, scheduledDate: -1 });
 
 export const inMemoryMeetings = [];
 

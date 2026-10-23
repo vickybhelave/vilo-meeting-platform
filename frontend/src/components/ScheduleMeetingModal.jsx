@@ -40,7 +40,7 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
     try {
       const scheduledDateTime = new Date(`${date}T${time}:00`);
 
-      await onSchedule({
+      const created = await onSchedule({
         title: title.trim(),
         description: description.trim(),
         scheduledDate: scheduledDateTime,
@@ -56,6 +56,11 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
           chatEnabled,
         },
       });
+
+      if (created?.emailDelivery?.failed > 0) {
+        const failure = created.emailDelivery.details?.find((d) => d.status === 'failed');
+        alert(`Meeting scheduled!\n\nResend Notice: ${failure?.error || 'Email could not be delivered to participants.'}`);
+      }
 
       onClose();
     } catch (err) {

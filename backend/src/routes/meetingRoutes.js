@@ -3,6 +3,7 @@ import {
   createMeeting,
   createInstant,
   schedule,
+  testEmail,
   getMeetings,
   getMeetingDetails,
   updateMeeting,
@@ -22,6 +23,9 @@ import {
   reopenMeeting,
   getParticipantSessionStatus,
   getActiveParticipantCount,
+  getSharedCalendar,
+  getAvailability,
+  bookCalendarSlot,
 } from '../controllers/meetingController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
@@ -36,11 +40,17 @@ router.use(protect);
 router.post('/', createMeeting);
 router.post('/instant', createInstant);
 router.post('/schedule', schedule);
+router.post('/test-email', testEmail);
 
 // Meeting queries
 router.get('/', getMeetings);
 router.get('/invitations', getInvitations);
 router.patch('/invitations/:id', respondToInvite);
+
+// Calendar sharing & availability routes
+router.get('/calendar/user/:userId', getSharedCalendar);
+router.get('/calendar/availability/:userId', getAvailability);
+router.post('/calendar/book', bookCalendarSlot);
 
 // Meeting by ID or Code
 router.get('/:id', getMeetingDetails);

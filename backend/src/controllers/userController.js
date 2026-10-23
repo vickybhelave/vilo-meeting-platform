@@ -152,3 +152,82 @@ export const updateUserStatus = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * @desc    Get user's calendar preferences
+ * @route   GET /api/users/calendar-settings
+ * @access  Private
+ */
+export const getCalendarSettings = async (req, res, next) => {
+  try {
+    const { connected } = getDbStatus();
+    let user = null;
+    if (connected) {
+      user = await User.findOne({ firebaseUid: req.firebaseUid }).lean();
+    } else {
+      user = inMemoryUsers.get(req.firebaseUid);
+    }
+
+    if (!user) {
+      return errorResponse(res, 'User not found', 404);
+    }
+
+    const calendar = user.preferences?.calendar || {
+      sharingPermission: 'availability_only',
+      workingHours: { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] },
+      timezone: 'auto',
+      defaultView: 'day',
+      firstDayOfWeek: 0,
+    };
+
+    return successResponse(res, 'Calendar settings retrieved', { calendar });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Update user's calendar preferences
+ * @route   PATCH /api/users/calendar-settings
+ * @access  Private
+ */
+export const updateCalendarSettings = async (req, res, next) => {
+  try {
+    const { sharingPermission, workingHours, timezone, defaultView, firstDayOfWeek } = req.body;
+    const { connected } = getDbStatus();
+
+    const updateFields = {};
+    if (sharingPermission) updateFields['preferences.calendar.sharingPermission'] = sharingPermission;
+    if (workingHours) updateFields['preferences.calendar.workingHours'] = workingHours;
+    if (timezone) updateFields['preferences.calendar.timezone'] = timezone;
+    if (defaultView) updateFields['preferences.calendar.defaultView'] = defaultView;
+    if (typeof firstDayOfWeek === 'number') updateFields['preferences.calendar.firstDayOfWeek'] = firstDayOfWeek;
+
+    if (connected) {
+      const updatedUser = await User.findOneAndUpdate(
+        { firebaseUid: req.firebaseUid },
+        { $set: updateFields },
+        { new: true }
+      ).lean();
+
+      return successResponse(res, 'Calendar settings updated', {
+        calendar: updatedUser?.preferences?.calendar,
+      });
+    }
+
+    const user = inMemoryUsers.get(req.firebaseUid);
+    if (user) {
+      if (!user.preferences) user.preferences = {};
+      if (!user.preferences.calendar) user.preferences.calendar = {};
+      Object.assign(user.preferences.calendar, req.body);
+      return successResponse(res, 'Calendar settings updated', {
+        calendar: user.preferences.calendar,
+      });
+    }
+
+    return errorResponse(res, 'User not found', 404);
+  } catch (error) {
+    next(error);
+  }
+};
+

@@ -12,8 +12,11 @@ import {
   validateMeetingJoinEligibility,
   getMeetingEmailLogs,
   getLiveMeetingChecker,
+  getUserSharedCalendar,
+  getUserAvailability,
+  bookMeetingSlot,
 } from '../services/meetingService.js';
-import { sendMeetingInvitationsEmail } from '../services/emailService.js';
+import { sendMeetingInvitationsEmail, sendTestEmail } from '../services/emailService.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
@@ -269,6 +272,26 @@ export const sendMeetingInvitations = async (req, res, next) => {
 
     return successResponse(res, 'Invitations dispatched successfully', {
       emailDelivery,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Test Resend Email Delivery
+ * @route   POST /api/meetings/test-email
+ * @access  Private
+ */
+export const testEmail = async (req, res, next) => {
+  try {
+    const targetEmail = req.body?.email || req.user?.email;
+    if (!targetEmail) {
+      return errorResponse(res, 'Target email is required', 400);
+    }
+    const result = await sendTestEmail(targetEmail, req.user);
+    return successResponse(res, 'Test email delivery processed', {
+      emailDelivery: result,
     });
   } catch (error) {
     next(error);
@@ -870,4 +893,77 @@ export const getParticipantSessionStatus = async (req, res, next) => {
     next(error);
   }
 };
+
+/**
+ * @desc    Get shared calendar for another registered user
+ * @route   GET /api/meetings/calendar/user/:userId
+ * @access  Private
+ */
+export const getSharedCalendar = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const result = await getUserSharedCalendar(userId, req.user);
+    return successResponse(res, 'Shared calendar retrieved', result);
+  } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Get availability slots for a user on a given date
+ * @route   GET /api/meetings/calendar/availability/:userId
+ * @access  Private
+ */
+export const getAvailability = async (req, res, next) => {
+  try {
+    const { userId } = req.params;
+    const date = req.query.date || new Date().toISOString().split('T')[0];
+    const duration = Number(req.query.duration) || 30;
+
+    const result = await getUserAvailability(userId, date, duration);
+    return successResponse(res, 'Availability retrieved', result);
+  } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Safely book a slot with another user
+ * @route   POST /api/meetings/calendar/book
+ * @access  Private
+ */
+export const bookCalendarSlot = async (req, res, next) => {
+  try {
+    const { targetUserId, title, description, date, startTime, endTime, durationMinutes, timeZone, passcode } = req.body;
+
+    if (!targetUserId || !startTime) {
+      return errorResponse(res, 'Target user ID and startTime are required', 400);
+    }
+
+    const meeting = await bookMeetingSlot(req.user, targetUserId, {
+      title,
+      description,
+      date,
+      startTime,
+      endTime,
+      durationMinutes,
+      timeZone,
+      passcode,
+    });
+
+    return successResponse(res, 'Meeting booked successfully', { meeting });
+  } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode);
+    }
+    next(error);
+  }
+};
+
 

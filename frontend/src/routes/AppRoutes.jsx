@@ -14,6 +14,7 @@ import SettingsPage from '../pages/SettingsPage.jsx';
 import ScheduleMeetingPage from '../pages/ScheduleMeetingPage.jsx';
 import MeetingRoomPage from '../pages/MeetingRoomPage.jsx';
 import CalendarPage from '../pages/CalendarPage.jsx';
+import AnalyticsPage from '../pages/AnalyticsPage.jsx';
 import NotFoundPage from '../pages/NotFoundPage.jsx';
 
 export const AppRoutes = () => {
@@ -62,6 +63,7 @@ export const AppRoutes = () => {
         <Route path="meetings/schedule" element={<ScheduleMeetingPage />} />
         <Route path="schedule" element={<ScheduleMeetingPage />} />
         <Route path="invitations" element={<InvitationsPage />} />
+        <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
 

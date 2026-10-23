@@ -24,6 +24,7 @@ import {
   StopCircle,
   FileText,
   Grid,
+  BarChart2,
 } from 'lucide-react';
 
 export const MeetingToolbar = ({
@@ -33,11 +34,13 @@ export const MeetingToolbar = ({
   isHandRaised,
   chatOpen,
   participantsOpen,
+  pollsOpen = false,
   reactionsDrawerOpen = false,
   transcriptOpen = false,
   captionsEnabled = false,
   participantsCount = 1,
   unreadMessagesCount = 0,
+  unvotedActivePollsCount = 0,
   isRecording = false,
   recordingDuration = 0,
   callStartTime = null,
@@ -50,6 +53,7 @@ export const MeetingToolbar = ({
   onToggleReactionsDrawer,
   onToggleChat,
   onToggleParticipants,
+  onTogglePolls,
   onToggleTranscript,
   onToggleCaptions,
   onOpenBreakoutRooms,
@@ -408,6 +412,26 @@ export const MeetingToolbar = ({
                 </button>
               )}
 
+              {/* Live Polls Option in More Menu */}
+              {onTogglePolls && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTogglePolls();
+                    setMoreOpen(false);
+                  }}
+                  className="w-full text-left p-2.5 rounded-xl hover:bg-white/10 text-slate-300 hover:text-white flex items-center justify-between transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <BarChart2 className="w-4 h-4 text-emerald-400" />
+                    <span>Activities & Live Polls</span>
+                  </div>
+                  {unvotedActivePollsCount > 0 && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -455,8 +479,28 @@ export const MeetingToolbar = ({
         </button>
       </div>
 
-      {/* Right Section: Chat & People Toggle Buttons */}
+      {/* Right Section: Polls, Chat & People Toggle Buttons */}
       <div className="flex items-center gap-2">
+        {/* Live Polls Toggle Button */}
+        {onTogglePolls && (
+          <button
+            type="button"
+            onClick={onTogglePolls}
+            className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
+              pollsOpen
+                ? 'bg-[#a8c7fa] text-[#041e49]'
+                : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
+            }`}
+            title="Live polls"
+          >
+            <BarChart2 className="w-4 h-4 sm:w-5 sm:h-5" />
+            {unvotedActivePollsCount > 0 && !pollsOpen && (
+              <span className="absolute -top-0.5 -right-0.5 px-1 min-w-4 h-4 bg-emerald-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-md animate-bounce">
+                {unvotedActivePollsCount}
+              </span>
+            )}
+          </button>
+        )}
         {/* Chat Toggle Button */}
         <button
           type="button"

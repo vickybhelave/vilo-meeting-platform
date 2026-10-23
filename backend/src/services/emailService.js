@@ -1,14 +1,42 @@
+import dotenv from 'dotenv';
+import { Resend } from 'resend';
 import nodemailer from 'nodemailer';
 import EmailLog, { inMemoryEmailLogs } from '../models/EmailLog.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../utils/logger.js';
 
-const DEFAULT_SENDER_EMAIL = 'bhelavevicky66@gmail.com';
-const DEFAULT_SENDER_NAME = 'Vicky Bhelave';
-const DEFAULT_SENDER = `"${DEFAULT_SENDER_NAME}" <${DEFAULT_SENDER_EMAIL}>`;
+const DEFAULT_SENDER_NAME = 'Vilo Meetings';
+const DEFAULT_SENDER_EMAIL = 'onboarding@resend.dev';
 
 /**
- * Configure and cache Nodemailer transporter
+ * Configure and cache Resend API client
+ */
+let cachedResend = null;
+let lastApiKey = null;
+
+export const getResendClient = () => {
+  if (!process.env.RESEND_API_KEY) {
+    try {
+      dotenv.config();
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  if (!apiKey) {
+    return null;
+  }
+  if (!cachedResend || lastApiKey !== apiKey) {
+    cachedResend = new Resend(apiKey);
+    lastApiKey = apiKey;
+    logger.info('[Email] Initialized official Resend SDK client');
+  }
+  return cachedResend;
+};
+
+/**
+ * Configure and cache Nodemailer transporter (Fallback if RESEND_API_KEY is not set)
  */
 let cachedTransporter = null;
 
@@ -18,34 +46,22 @@ export const getTransporter = async () => {
   const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_SECURE } = process.env;
 
   if (SMTP_HOST && SMTP_USER && SMTP_PASS) {
-    logger.info(`[Email] Initializing SMTP Transport using host: ${SMTP_HOST}:${SMTP_PORT || 587}`);
+    const cleanPass = SMTP_PASS.replace(/\s+/g, '');
+    logger.info(`[Email] Initializing SMTP Transport using ${SMTP_USER} on ${SMTP_HOST}:${SMTP_PORT || 587}`);
     cachedTransporter = nodemailer.createTransport({
       host: SMTP_HOST,
       port: Number(SMTP_PORT) || 587,
       secure: SMTP_SECURE === 'true' || Number(SMTP_PORT) === 465,
       auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS,
-      },
-    });
-    return cachedTransporter;
-  }
-
-  // If GMAIL_APP_PASS is set with Gmail user
-  if (SMTP_USER && SMTP_USER.includes('@gmail.com') && SMTP_PASS) {
-    logger.info(`[Email] Initializing Gmail Service with user ${SMTP_USER}`);
-    cachedTransporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: {
-        user: SMTP_USER,
-        pass: SMTP_PASS,
+        user: SMTP_USER.trim(),
+        pass: cleanPass,
       },
     });
     return cachedTransporter;
   }
 
   // Graceful development / sandbox test transport
-  logger.info('[Email] Creating test/sandbox email transport. Real delivery occurs when SMTP credentials are provided in .env');
+  logger.info('[Email] Using test stream transport (Set RESEND_API_KEY or SMTP credentials in .env for real delivery)');
   cachedTransporter = nodemailer.createTransport({
     streamTransport: true,
     newline: 'windows',
@@ -53,6 +69,25 @@ export const getTransporter = async () => {
   });
 
   return cachedTransporter;
+};
+
+/**
+ * Get verified Sender Email formatted for Resend / SMTP
+ */
+export const getSenderEmail = (customSender) => {
+  const isResend = Boolean(getResendClient());
+  if (!isResend && process.env.SMTP_USER) {
+    const fromName = process.env.EMAIL_FROM_NAME || DEFAULT_SENDER_NAME;
+    return `"${fromName}" <${process.env.SMTP_USER.trim()}>`;
+  }
+
+  const envSender = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM;
+  const raw = (customSender || envSender || DEFAULT_SENDER_EMAIL).trim();
+
+  if (raw.includes('<') && raw.includes('>')) {
+    return raw;
+  }
+  return `${DEFAULT_SENDER_NAME} <${raw}>`;
 };
 
 /**
@@ -179,39 +214,246 @@ const formatDisplayTime = (date, timeZone) => {
 };
 
 /**
- * Send meeting invitation emails to a list of participants
+ * Generate Vilo Branded Professional HTML Email Template
+ */
+export const buildInvitationHtml = ({
+  name,
+  hostName,
+  hostEmail,
+  meetingTitle,
+  dateStr,
+  startTimeStr,
+  endTimeStr,
+  timeZone,
+  durationMinutes,
+  meetingCode,
+  passcode,
+  agenda,
+  directJoinUrl,
+  recipientEmail,
+}) => {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>Meeting Invitation: ${meetingTitle}</title>
+  <style>
+    body, table, td, p, a, li, blockquote { -webkit-text-size-adjust: 100%; -ms-text-size-adjust: 100%; }
+    table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
+    img { -ms-interpolation-mode: bicubic; border: 0; outline: none; text-decoration: none; }
+    body { margin: 0; padding: 0; width: 100% !important; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; }
+    .wrapper { width: 100%; table-layout: fixed; background-color: #f1f5f9; padding: 32px 0 48px; }
+    .main-card { max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.08); }
+    @media only screen and (max-width: 620px) {
+      .main-card { width: 92% !important; border-radius: 16px !important; }
+      .header-pad { padding: 24px 20px !important; }
+      .body-pad { padding: 24px 20px !important; }
+      .btn-join { width: 100% !important; display: block !important; box-sizing: border-box !important; }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f1f5f9;">
+  <center class="wrapper">
+    <table role="presentation" class="main-card" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0;">
+      
+      <!-- HEADER / BRANDING -->
+      <tr>
+        <td class="header-pad" style="background: linear-gradient(135deg, #090d16 0%, #1e1b4b 100%); padding: 32px 36px; text-align: left;">
+          <table width="100%" cellpadding="0" cellspacing="0" border="0">
+            <tr>
+              <td valign="middle">
+                <div style="display: inline-block;">
+                  <span style="font-size: 26px; font-weight: 900; letter-spacing: -0.5px; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+                    <span style="color: #6366f1;">V</span>ILO
+                  </span>
+                  <span style="display: block; font-size: 10px; font-weight: 700; color: #94a3b8; letter-spacing: 2px; text-transform: uppercase; margin-top: 2px;">
+                    REAL-TIME MEETINGS
+                  </span>
+                </div>
+              </td>
+              <td align="right" valign="middle">
+                <span style="display: inline-block; padding: 6px 14px; background: rgba(99, 102, 241, 0.18); border: 1px solid rgba(99, 102, 241, 0.4); border-radius: 8px; color: #c7d2fe; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase;">
+                  Meeting Invite
+                </span>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+
+      <!-- BODY CONTENT -->
+      <tr>
+        <td class="body-pad" style="padding: 36px 36px 24px; text-align: left;">
+          <p style="margin: 0 0 14px; font-size: 16px; line-height: 24px; color: #334155;">
+            Hello <strong style="color: #0f172a;">${name}</strong>,
+          </p>
+          <p style="margin: 0 0 24px; font-size: 15px; line-height: 24px; color: #475569;">
+            <strong style="color: #0f172a;">${hostName}</strong> has invited you to an online meeting on <strong>Vilo</strong>.
+          </p>
+
+          <!-- MEETING CARD -->
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; margin-bottom: 24px; overflow: hidden;">
+            <tr>
+              <td style="padding: 22px 24px;">
+                <h2 style="margin: 0 0 16px; font-size: 18px; font-weight: 800; color: #0f172a; line-height: 26px;">
+                  ${meetingTitle}
+                </h2>
+
+                <table width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">📅</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Date:</strong> ${dateStr}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">⏰</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Time:</strong> ${startTimeStr} – ${endTimeStr} (${timeZone})
+                    </td>
+                  </tr>
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">⏳</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Duration:</strong> ${durationMinutes} minutes
+                    </td>
+                  </tr>
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">👤</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Host:</strong> ${hostName} (${hostEmail})
+                    </td>
+                  </tr>
+                  ${agenda ? `
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">📝</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Agenda:</strong> ${agenda}
+                    </td>
+                  </tr>` : ''}
+                  ${passcode ? `
+                  <tr>
+                    <td width="26" valign="top" style="padding-bottom: 10px; font-size: 15px;">🔒</td>
+                    <td valign="top" style="padding-bottom: 10px; font-size: 14px; color: #334155;">
+                      <strong style="color: #0f172a;">Passcode:</strong> <code style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-weight: bold; font-family: monospace;">${passcode}</code>
+                    </td>
+                  </tr>` : ''}
+                </table>
+
+                ${meetingCode ? `
+                <div style="margin-top: 14px; padding: 12px 16px; background: #eef2ff; border: 1px dashed #6366f1; border-radius: 10px; text-align: center;">
+                  <span style="font-size: 10px; font-weight: 700; color: #4338ca; letter-spacing: 1.5px; text-transform: uppercase; display: block; margin-bottom: 4px;">
+                    6-DIGIT ROOM CODE
+                  </span>
+                  <span style="font-family: 'Courier New', Courier, monospace; font-size: 26px; font-weight: 900; letter-spacing: 6px; color: #312e81;">
+                    ${meetingCode}
+                  </span>
+                </div>` : ''}
+              </td>
+            </tr>
+          </table>
+
+          <!-- PROMINENT JOIN BUTTON -->
+          <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 8px 0 24px;">
+            <tr>
+              <td align="center">
+                <a href="${directJoinUrl}" class="btn-join" target="_blank" style="display: inline-block; background-color: #4f46e5; background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%); color: #ffffff !important; text-decoration: none; padding: 15px 40px; border-radius: 12px; font-size: 16px; font-weight: 800; letter-spacing: 0.5px; box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35); text-align: center;">
+                  Join Meeting Now &rarr;
+                </a>
+              </td>
+            </tr>
+          </table>
+
+          <!-- FALLBACK DIRECT LINK -->
+          <div style="background-color: #f8fafc; border-radius: 10px; padding: 14px 18px; margin-bottom: 20px; border: 1px solid #e2e8f0;">
+            <p style="margin: 0 0 6px; font-size: 12px; font-weight: 600; color: #64748b;">
+              Can't click the button? Copy and paste this meeting URL into your browser:
+            </p>
+            <a href="${directJoinUrl}" style="font-size: 13px; color: #4f46e5; word-break: break-all; text-decoration: underline;">
+              ${directJoinUrl}
+            </a>
+          </div>
+
+          <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 18px;">
+            📎 <em>A standard calendar file (<code>meeting.ics</code>) is attached to this invitation for 1-click addition to Google Calendar, Apple Calendar, or Microsoft Outlook.</em>
+          </p>
+        </td>
+      </tr>
+
+      <!-- FOOTER -->
+      <tr>
+        <td style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 22px 36px; text-align: center;">
+          <p style="margin: 0 0 4px; font-size: 12px; color: #64748b; font-weight: 600;">
+            Vilo &middot; Real-Time Video Collaboration Platform
+          </p>
+          <p style="margin: 0; font-size: 11px; color: #94a3b8;">
+            Sent to ${recipientEmail} for scheduled meeting "${meetingTitle}".
+          </p>
+        </td>
+      </tr>
+    </table>
+  </center>
+</body>
+</html>`.trim();
+};
+
+/**
+ * Send meeting invitation emails to participants using Resend API (with Nodemailer fallback)
  */
 export const sendMeetingInvitationsEmail = async (meeting, recipients, host, options = {}) => {
   const results = {
-    total: recipients.length,
+    total: 0,
     sent: 0,
     failed: 0,
+    provider: 'resend',
     details: [],
   };
 
-  if (!recipients || recipients.length === 0) {
+  if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
     return results;
   }
 
-  const transporter = await getTransporter();
-  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
-  
-  // Determine meeting join URL (external vs built-in)
+  // 1. Deduplicate recipients and sanitize emails
+  const seenEmails = new Set();
+  const sanitizedRecipients = [];
+
+  for (const item of recipients) {
+    const rawEmail = (typeof item === 'string' ? item : item.email)?.trim().toLowerCase();
+    if (!rawEmail) continue;
+    if (seenEmails.has(rawEmail)) continue;
+
+    seenEmails.add(rawEmail);
+    const name = typeof item === 'object' && item.name ? item.name : rawEmail.split('@')[0];
+    sanitizedRecipients.push({ email: rawEmail, name, ...(typeof item === 'object' ? item : {}) });
+  }
+
+  results.total = sanitizedRecipients.length;
+  if (results.total === 0) return results;
+
+  // 2. Base URL & Join Link
+  const baseUrl = (
+    process.env.APP_BASE_URL ||
+    process.env.CLIENT_URL ||
+    'http://localhost:5000'
+  ).replace(/\/$/, '');
+
   let directJoinUrl = meeting.externalMeetingUrl;
   if (!directJoinUrl || meeting.meetingProvider === 'builtin') {
     directJoinUrl = `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
   }
 
-  const detailsPageUrl = `${baseUrl}/dashboard`;
   const hostName = host?.name || DEFAULT_SENDER_NAME;
-  const senderEmail = process.env.EMAIL_FROM || DEFAULT_SENDER;
+  const hostEmail = host?.email || DEFAULT_SENDER_EMAIL;
+  const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
 
   const dateStr = formatDisplayDate(meeting.startTime || meeting.scheduledDate, timeZone);
   const startTimeStr = formatDisplayTime(meeting.startTime || meeting.scheduledDate, timeZone);
   const endTimeStr = formatDisplayTime(meeting.endTime || meeting.startTime, timeZone);
 
-  // Generate .ics attachment
+  // 3. Generate .ics calendar invite
   const icsString = generateIcsContent({
     meetingId: meeting.meetingId || meeting._id,
     title: meeting.title,
@@ -220,25 +462,27 @@ export const sendMeetingInvitationsEmail = async (meeting, recipients, host, opt
     endDateTime: meeting.endTime || meeting.startTime,
     meetingUrl: directJoinUrl,
     hostName,
-    hostEmail: DEFAULT_SENDER_EMAIL,
+    hostEmail,
   });
 
-  for (const recipient of recipients) {
-    const email = (typeof recipient === 'string' ? recipient : recipient.email)?.trim().toLowerCase();
-    const name = typeof recipient === 'object' && recipient.name ? recipient.name : email.split('@')[0];
+  // 4. Check for Resend Client
+  const resend = getResendClient();
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  for (const recipient of sanitizedRecipients) {
+    const { email, name } = recipient;
 
     // Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!email || !emailRegex.test(email)) {
+    if (!emailRegex.test(email)) {
       results.failed += 1;
-      results.details.push({ email, status: 'failed', error: 'Invalid email address' });
+      results.details.push({ email, status: 'failed', error: 'Invalid email address format' });
       await recordEmailLog({
         meetingId: meeting.meetingId || meeting._id,
-        recipientEmail: email || 'unknown',
+        recipientEmail: email,
         recipientName: name,
         emailType: 'invitation',
         deliveryStatus: 'failed',
-        errorMessage: 'Invalid email address',
+        errorMessage: 'Invalid email address format',
       });
       continue;
     }
@@ -248,184 +492,173 @@ export const sendMeetingInvitationsEmail = async (meeting, recipients, host, opt
     const textBody = `
 Hello ${name},
 
-You have been invited to a meeting by ${hostName}.
+You have been invited to a meeting by ${hostName} on Vilo.
 
 Meeting Details:
 Title: ${meeting.title}
 Date: ${dateStr}
-Time: ${startTimeStr} – ${endTimeStr}
-Time Zone: ${timeZone}
+Time: ${startTimeStr} – ${endTimeStr} (${timeZone})
 Duration: ${meeting.durationMinutes || 45} minutes
 Meeting Code: ${meeting.meetingCode || 'N/A'}
 ${meeting.passcode ? `Passcode: ${meeting.passcode}\n` : ''}
-Agenda: ${meeting.description || 'General Discussion & Synchronization'}
-
-Click the link below to join the meeting:
+${meeting.description ? `Agenda: ${meeting.description}\n` : ''}
+Join Meeting URL:
 ${directJoinUrl}
 
-View meeting details: ${detailsPageUrl}
-
-We look forward to seeing you.
+A calendar file (.ics) has been attached to this email.
 
 Regards,
-${DEFAULT_SENDER_NAME}
-Meeting Organizer
-${DEFAULT_SENDER_EMAIL}
+${hostName}
+Vilo Meetings
 `.trim();
 
-    const htmlBody = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Meeting Invitation</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; margin: 0; padding: 24px; line-height: 1.6; }
-    .card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05); }
-    .header { background: #4f46e5; color: #ffffff; padding: 28px; text-align: left; }
-    .header h1 { margin: 0; font-size: 20px; font-weight: 700; }
-    .header p { margin: 6px 0 0; font-size: 13px; color: #e0e7ff; }
-    .content { padding: 32px 28px; }
-    .details-box { background: #f8fafc; border-left: 4px solid #4f46e5; border-radius: 8px; padding: 18px; margin: 20px 0; }
-    .detail-row { display: flex; margin-bottom: 8px; font-size: 14px; }
-    .detail-label { width: 110px; font-weight: 600; color: #64748b; shrink: 0; }
-    .detail-value { color: #0f172a; font-weight: 500; }
-    .code-box { background: #eef2ff; border: 1px dashed #6366f1; border-radius: 8px; padding: 12px; text-align: center; margin: 18px 0; font-family: monospace; font-size: 22px; font-weight: 800; color: #4338ca; letter-spacing: 2px; }
-    .btn-container { text-align: center; margin: 28px 0 16px; }
-    .join-btn { background-color: #4f46e5; color: #ffffff !important; text-decoration: none; padding: 14px 32px; border-radius: 12px; font-weight: 700; font-size: 15px; display: inline-block; box-shadow: 0 4px 10px rgba(79, 70, 229, 0.3); }
-    .footer { padding: 20px 28px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="header">
-      <h1>Meeting Invitation</h1>
-      <p>Hosted by ${hostName}</p>
-    </div>
-    <div class="content">
-      <p style="font-size: 15px;">Hello <strong>${name}</strong>,</p>
-      <p>You have been invited to a meeting by <strong>${hostName}</strong>.</p>
+    const htmlBody = buildInvitationHtml({
+      name,
+      hostName,
+      hostEmail,
+      meetingTitle: meeting.title,
+      dateStr,
+      startTimeStr,
+      endTimeStr,
+      timeZone,
+      durationMinutes: meeting.durationMinutes || 45,
+      meetingCode: meeting.meetingCode,
+      passcode: meeting.passcode,
+      agenda: meeting.description,
+      directJoinUrl,
+      recipientEmail: email,
+    });
 
-      <div class="details-box">
-        <div class="detail-row">
-          <span class="detail-label">Title:</span>
-          <span class="detail-value"><strong>${meeting.title}</strong></span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Date:</span>
-          <span class="detail-value">${dateStr}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Time:</span>
-          <span class="detail-value">${startTimeStr} – ${endTimeStr}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Time Zone:</span>
-          <span class="detail-value">${timeZone}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Duration:</span>
-          <span class="detail-value">${meeting.durationMinutes || 45} mins</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">Recipient:</span>
-          <span class="detail-value">${email}</span>
-        </div>
-        ${meeting.passcode ? `
-        <div class="detail-row">
-          <span class="detail-label">Passcode:</span>
-          <span class="detail-value"><code>${meeting.passcode}</code></span>
-        </div>` : ''}
-        <div class="detail-row" style="margin-top: 8px;">
-          <span class="detail-label">Agenda:</span>
-          <span class="detail-value">${meeting.description || 'General Meeting & Collaboration'}</span>
-        </div>
-      </div>
+    if (resend) {
+      // Primary Delivery via official Resend SDK
+      try {
+        const { data, error } = await resend.emails.send({
+          from: senderEmail,
+          to: [email],
+          reply_to: hostEmail ? `${hostName} <${hostEmail}>` : undefined,
+          subject,
+          text: textBody,
+          html: htmlBody,
+          attachments: [
+            {
+              filename: 'meeting.ics',
+              content: Buffer.from(icsString),
+            },
+          ],
+        });
 
-      ${meeting.meetingCode ? `
-      <div style="text-align: center; margin-top: 16px;">
-        <span style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">6-Digit Meeting Code</span>
-        <div class="code-box">${meeting.meetingCode}</div>
-      </div>` : ''}
+        if (error) {
+          throw new Error(error.message || 'Resend API returned delivery error');
+        }
 
-      <div class="btn-container">
-        <a href="${directJoinUrl}" class="join-btn" target="_blank">JOIN MEETING</a>
-      </div>
+        if (!data || !data.id) {
+          throw new Error('Resend did not return a confirmation ID');
+        }
 
-      <p style="font-size: 12px; color: #64748b; text-align: center;">
-        Can't click the button? Copy and paste this link in your browser:<br/>
-        <a href="${directJoinUrl}" style="color: #4f46e5; word-break: break-all;">${directJoinUrl}</a>
-      </p>
+        results.sent += 1;
+        results.details.push({
+          email,
+          status: 'sent',
+          messageId: data.id,
+          provider: 'resend',
+        });
 
-      <p style="margin-top: 24px; font-size: 14px;">We look forward to seeing you.</p>
-      <p style="margin: 0; font-size: 14px;">
-        Regards,<br/>
-        <strong>${DEFAULT_SENDER_NAME}</strong><br/>
-        <span style="color: #64748b; font-size: 13px;">Meeting Organizer &middot; ${DEFAULT_SENDER_EMAIL}</span>
-      </p>
-    </div>
-    <div class="footer">
-      This is an automated invitation sent to ${email} for "${meeting.title}". Calendar invite (.ics) attached.
-    </div>
-  </div>
-</body>
-</html>
-`.trim();
+        await recordEmailLog({
+          meetingId: meeting.meetingId || meeting._id,
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'invitation',
+          deliveryStatus: 'sent',
+          providerMessageId: data.id,
+          subject,
+        });
 
-    try {
-      const mailOptions = {
-        from: senderEmail,
-        to: email,
-        replyTo: DEFAULT_SENDER_EMAIL,
-        subject,
-        text: textBody,
-        html: htmlBody,
-        icalEvent: {
-          filename: 'invitation.ics',
-          method: 'REQUEST',
-          content: icsString,
-        },
-        attachments: [
-          {
-            filename: 'meeting.ics',
-            content: icsString,
-            contentType: 'text/calendar; charset=utf-8; method=REQUEST',
-          },
-        ],
-      };
+        logger.info(`[Resend] Invitation email accepted for ${email} (MessageId: ${data.id})`);
+      } catch (resendError) {
+        results.failed += 1;
+        results.details.push({
+          email,
+          status: 'failed',
+          error: resendError.message,
+          provider: 'resend',
+        });
 
-      const info = await transporter.sendMail(mailOptions);
-      const messageId = info?.messageId || `msg_${Date.now()}`;
+        await recordEmailLog({
+          meetingId: meeting.meetingId || meeting._id,
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'invitation',
+          deliveryStatus: 'failed',
+          errorMessage: resendError.message,
+          subject,
+        });
 
-      results.sent += 1;
-      results.details.push({ email, status: 'sent', messageId });
+        logger.error(`[Resend] Failed to send invitation to ${email}: ${resendError.message}`);
+      }
+    } else {
+      // Fallback Delivery via Nodemailer (if RESEND_API_KEY is not configured yet)
+      results.provider = 'nodemailer-fallback';
+      try {
+        const transporter = await getTransporter();
+        const mailOptions = {
+          from: senderEmail,
+          to: email,
+          replyTo: hostEmail,
+          subject,
+          text: textBody,
+          html: htmlBody,
+          attachments: [
+            {
+              filename: 'meeting.ics',
+              content: icsString,
+              contentType: 'text/calendar; charset=utf-8; method=REQUEST',
+            },
+          ],
+        };
 
-      await recordEmailLog({
-        meetingId: meeting.meetingId || meeting._id,
-        recipientEmail: email,
-        recipientName: name,
-        emailType: 'invitation',
-        deliveryStatus: 'sent',
-        providerMessageId: messageId,
-        subject,
-      });
+        const info = await transporter.sendMail(mailOptions);
+        const messageId = info?.messageId || `msg_${Date.now()}`;
 
-      logger.info(`[Email] Invitation successfully sent to ${email} (MessageId: ${messageId})`);
-    } catch (sendErr) {
-      results.failed += 1;
-      results.details.push({ email, status: 'failed', error: sendErr.message });
+        results.sent += 1;
+        results.details.push({
+          email,
+          status: 'sent',
+          messageId,
+          provider: 'nodemailer-fallback',
+        });
 
-      await recordEmailLog({
-        meetingId: meeting.meetingId || meeting._id,
-        recipientEmail: email,
-        recipientName: name,
-        emailType: 'invitation',
-        deliveryStatus: 'failed',
-        errorMessage: sendErr.message,
-        subject,
-      });
+        await recordEmailLog({
+          meetingId: meeting.meetingId || meeting._id,
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'invitation',
+          deliveryStatus: 'sent',
+          providerMessageId: messageId,
+          subject,
+        });
 
-      logger.error(`[Email] Failed to send invitation to ${email}: ${sendErr.message}`);
+        logger.info(`[Email Fallback] Dispatched invitation to ${email} (MessageId: ${messageId})`);
+      } catch (fallbackError) {
+        results.failed += 1;
+        results.details.push({
+          email,
+          status: 'failed',
+          error: fallbackError.message,
+          provider: 'nodemailer-fallback',
+        });
+
+        await recordEmailLog({
+          meetingId: meeting.meetingId || meeting._id,
+          recipientEmail: email,
+          recipientName: name,
+          emailType: 'invitation',
+          deliveryStatus: 'failed',
+          errorMessage: fallbackError.message,
+          subject,
+        });
+
+        logger.error(`[Email Fallback] Failed delivery to ${email}: ${fallbackError.message}`);
+      }
     }
   }
 
@@ -443,9 +676,9 @@ export const sendMeetingCancellationEmail = async (meeting, host) => {
   );
   if (recipients.length === 0) return { sent: 0 };
 
-  const transporter = await getTransporter();
+  const resend = getResendClient();
   const hostName = host?.name || DEFAULT_SENDER_NAME;
-  const senderEmail = process.env.EMAIL_FROM || DEFAULT_SENDER;
+  const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
   const dateStr = formatDisplayDate(meeting.startTime || meeting.scheduledDate, timeZone);
 
@@ -464,21 +697,30 @@ Meeting: ${meeting.title}
 Originally Scheduled: ${dateStr}
 Time Zone: ${timeZone}
 
-If you have any questions, please reach out to ${hostName}.
-
 Regards,
-${DEFAULT_SENDER_NAME}
-Meeting Organizer
-${DEFAULT_SENDER_EMAIL}
+${hostName}
+Vilo Meetings
 `.trim();
 
     try {
-      await transporter.sendMail({
-        from: senderEmail,
-        to: email,
-        subject,
-        text: textBody,
-      });
+      if (resend) {
+        const { error } = await resend.emails.send({
+          from: senderEmail,
+          to: [email],
+          subject,
+          text: textBody,
+        });
+        if (error) throw new Error(error.message);
+      } else {
+        const transporter = await getTransporter();
+        await transporter.sendMail({
+          from: senderEmail,
+          to: email,
+          subject,
+          text: textBody,
+        });
+      }
+
       sent += 1;
       await recordEmailLog({
         meetingId: meeting.meetingId || meeting._id,
@@ -515,11 +757,11 @@ export const sendMeetingUpdateEmail = async (meeting, host) => {
   );
   if (recipients.length === 0) return { sent: 0 };
 
-  const transporter = await getTransporter();
-  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const resend = getResendClient();
+  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5000').replace(/\/$/, '');
   const directJoinUrl = meeting.externalMeetingUrl || `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
   const hostName = host?.name || DEFAULT_SENDER_NAME;
-  const senderEmail = process.env.EMAIL_FROM || DEFAULT_SENDER;
+  const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
 
   const dateStr = formatDisplayDate(meeting.startTime || meeting.scheduledDate, timeZone);
@@ -530,12 +772,12 @@ export const sendMeetingUpdateEmail = async (meeting, host) => {
   for (const recipient of recipients) {
     const email = recipient.email.toLowerCase().trim();
     const name = recipient.name || email.split('@')[0];
-    const subject = `Updated: Meeting Details Changed for "${meeting.title}"`;
+    const subject = `Updated: Meeting Schedule for "${meeting.title}"`;
 
     const textBody = `
 Hello ${name},
 
-The details for the meeting "${meeting.title}" have been updated by ${hostName}.
+The schedule for meeting "${meeting.title}" has been updated by ${hostName}.
 
 Updated Schedule:
 Date: ${dateStr}
@@ -543,22 +785,33 @@ Time: ${startTimeStr} – ${endTimeStr} (${timeZone})
 Duration: ${meeting.durationMinutes || 45} mins
 Meeting Code: ${meeting.meetingCode || 'N/A'}
 
-Join Meeting Link:
+Join Meeting URL:
 ${directJoinUrl}
 
 Regards,
-${DEFAULT_SENDER_NAME}
-Meeting Organizer
-${DEFAULT_SENDER_EMAIL}
+${hostName}
+Vilo Meetings
 `.trim();
 
     try {
-      await transporter.sendMail({
-        from: senderEmail,
-        to: email,
-        subject,
-        text: textBody,
-      });
+      if (resend) {
+        const { error } = await resend.emails.send({
+          from: senderEmail,
+          to: [email],
+          subject,
+          text: textBody,
+        });
+        if (error) throw new Error(error.message);
+      } else {
+        const transporter = await getTransporter();
+        await transporter.sendMail({
+          from: senderEmail,
+          to: email,
+          subject,
+          text: textBody,
+        });
+      }
+
       sent += 1;
       await recordEmailLog({
         meetingId: meeting.meetingId || meeting._id,
@@ -594,10 +847,10 @@ export const sendMeetingReminderEmail = async (meeting) => {
   const recipients = meeting.participants.filter((p) => p.email);
   if (recipients.length === 0) return { sent: 0 };
 
-  const transporter = await getTransporter();
-  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const resend = getResendClient();
+  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5000').replace(/\/$/, '');
   const directJoinUrl = meeting.externalMeetingUrl || `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
-  const senderEmail = process.env.EMAIL_FROM || DEFAULT_SENDER;
+  const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
   const startTimeStr = formatDisplayTime(meeting.startTime || meeting.scheduledDate, timeZone);
 
@@ -610,27 +863,38 @@ export const sendMeetingReminderEmail = async (meeting) => {
     const textBody = `
 Hello ${name},
 
-This is a friendly reminder that your meeting "${meeting.title}" is starting in approximately 15 minutes.
+This is a reminder that your meeting "${meeting.title}" starts in 15 minutes.
 
 Start Time: ${startTimeStr} (${timeZone})
 Meeting Code: ${meeting.meetingCode || 'N/A'}
 ${meeting.passcode ? `Passcode: ${meeting.passcode}\n` : ''}
 
-Click below to join:
+Join Link:
 ${directJoinUrl}
 
 Regards,
-${DEFAULT_SENDER_NAME}
-Meeting Organizer
+Vilo Meetings
 `.trim();
 
     try {
-      await transporter.sendMail({
-        from: senderEmail,
-        to: email,
-        subject,
-        text: textBody,
-      });
+      if (resend) {
+        const { error } = await resend.emails.send({
+          from: senderEmail,
+          to: [email],
+          subject,
+          text: textBody,
+        });
+        if (error) throw new Error(error.message);
+      } else {
+        const transporter = await getTransporter();
+        await transporter.sendMail({
+          from: senderEmail,
+          to: email,
+          subject,
+          text: textBody,
+        });
+      }
+
       sent += 1;
       await recordEmailLog({
         meetingId: meeting.meetingId || meeting._id,
@@ -654,6 +918,31 @@ Meeting Organizer
   }
 
   return { sent };
+};
+
+/**
+ * Diagnostic / Testing utility: Send a test invitation email to verify Resend configuration
+ */
+export const sendTestEmail = async (targetEmail, host = {}) => {
+  const dummyMeeting = {
+    _id: 'test_meeting_' + Date.now(),
+    meetingId: 'meet-test-' + Math.floor(100000 + Math.random() * 900000),
+    meetingCode: String(Math.floor(100000 + Math.random() * 900000)),
+    title: 'Vilo Resend Integration Test Call',
+    description: 'This is a test invitation verifying that automatic meeting invitation emails with Resend are functioning correctly.',
+    startTime: new Date(Date.now() + 3600000),
+    endTime: new Date(Date.now() + 7200000),
+    scheduledDate: new Date(Date.now() + 3600000),
+    durationMinutes: 60,
+    timeZone: 'UTC',
+    passcode: '123456',
+  };
+
+  return await sendMeetingInvitationsEmail(
+    dummyMeeting,
+    [{ email: targetEmail, name: targetEmail.split('@')[0] }],
+    host || { name: 'Vilo Host', email: targetEmail }
+  );
 };
 
 /**

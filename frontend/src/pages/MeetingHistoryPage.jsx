@@ -18,18 +18,21 @@ import {
   Shield,
   Eye,
   X,
+  AlertCircle,
 } from 'lucide-react';
 import { useMeetings } from '../hooks/useMeetings.js';
+import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import { formatDate, formatTime, formatDateTime } from '../utils/dateFormatter.js';
 import UserAvatar from '../components/UserAvatar.jsx';
 
 export const MeetingHistoryPage = () => {
+  const { user } = useAuth();
   const { meetings, loading } = useMeetings();
   const allMeetings = meetings?.all || [];
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'completed' | 'cancelled' | 'ongoing'
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'completed' | 'ongoing' | 'cancelled' | 'missed'
   const [copiedCode, setCopiedCode] = useState(null);
   const [selectedMeetingSummary, setSelectedMeetingSummary] = useState(null);
   const [expandedParticipantsMeetingId, setExpandedParticipantsMeetingId] = useState(null);
@@ -40,19 +43,73 @@ export const MeetingHistoryPage = () => {
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
+  const isMeetingMissed = (item, currentUser) => {
+    if (!item) return false;
+    if (item.status === 'cancelled') return false;
+    if (item.isMissed) return true;
+
+    if (!currentUser) return false;
+    const uid = currentUser.firebaseUid || currentUser.uid || currentUser._id;
+    const uEmail = (currentUser.email || '').toLowerCase().trim();
+
+    const isHost =
+      item.hostId === uid ||
+      item.host?.userId === uid ||
+      (uEmail && (item.hostEmail?.toLowerCase() === uEmail || item.host?.email?.toLowerCase() === uEmail));
+    if (isHost) return false;
+
+    const participant = Array.isArray(item.participants)
+      ? item.participants.find(
+          (p) =>
+            (uid && (p.userId === uid || p._id === uid)) ||
+            (uEmail && p.email?.toLowerCase().trim() === uEmail)
+        )
+      : null;
+
+    const isAccepted =
+      participant?.invitationStatus === 'accepted' ||
+      item.invitationStatus === 'accepted' ||
+      item.userInvitationStatus === 'accepted';
+    if (!isAccepted) return false;
+
+    const hasJoined = Boolean(
+      participant?.joinedAt ||
+      participant?.sessionId ||
+      participant?.leftAt
+    );
+    if (hasJoined) return false;
+
+    const nowTime = Date.now();
+    const mStart = new Date(item.startTime || item.startDateTime || item.scheduledDate).getTime();
+    const mEnd = new Date(
+      item.endTime || item.endDateTime || mStart + (Number(item.durationMinutes) || 45) * 60000
+    ).getTime();
+    return mEnd < nowTime || item.status === 'completed';
+  };
+
+  const missedCount = useMemo(() => {
+    return allMeetings.filter((item) => isMeetingMissed(item, user)).length;
+  }, [allMeetings, user]);
+
   const filteredMeetings = useMemo(() => {
     return allMeetings.filter((item) => {
       const titleMatch = (item.title || '').toLowerCase().includes(searchQuery.toLowerCase());
-      const idMatch = (item.meetingId || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      const idMatch =
+        (item.meetingId || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
         (item.meetingCode || '').toLowerCase().includes(searchQuery.toLowerCase());
       const hostMatch = (item.hostName || item.host?.name || '').toLowerCase().includes(searchQuery.toLowerCase());
 
       const matchesSearch = titleMatch || idMatch || hostMatch;
+      if (!matchesSearch) return false;
 
-      if (statusFilter === 'all') return matchesSearch;
-      return matchesSearch && item.status === statusFilter;
+      const missed = isMeetingMissed(item, user);
+
+      if (statusFilter === 'all') return true;
+      if (statusFilter === 'missed') return missed;
+      if (statusFilter === 'completed') return item.status === 'completed' && !missed;
+      return item.status === statusFilter && !missed;
     });
-  }, [allMeetings, searchQuery, statusFilter]);
+  }, [allMeetings, searchQuery, statusFilter, user]);
 
   const formatDuration = (mins) => {
     if (!mins && mins !== 0) return '45 mins';
@@ -106,17 +163,33 @@ export const MeetingHistoryPage = () => {
             { key: 'completed', label: 'Completed' },
             { key: 'ongoing', label: 'Ongoing' },
             { key: 'cancelled', label: 'Cancelled' },
+            { key: 'missed', label: 'Missed', count: missedCount },
           ].map((f) => (
             <button
               key={f.key}
               onClick={() => setStatusFilter(f.key)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
                 statusFilter === f.key
-                  ? 'bg-indigo-600 text-white shadow-sm'
+                  ? f.key === 'missed'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'bg-indigo-600 text-white shadow-sm'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {f.label}
+              <span>{f.label}</span>
+              {f.count !== undefined && (
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full transition ${
+                    statusFilter === f.key
+                      ? 'bg-white/20 text-white'
+                      : f.count > 0
+                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {f.count}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -129,12 +202,18 @@ export const MeetingHistoryPage = () => {
         </div>
       ) : filteredMeetings.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-12 text-center">
-          <History className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+          {statusFilter === 'missed' ? (
+            <AlertCircle className="w-12 h-12 text-rose-400 mx-auto mb-3" />
+          ) : (
+            <History className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+          )}
           <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-            No meeting records found
+            {statusFilter === 'missed' ? 'No missed meetings' : 'No meeting records found'}
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto mt-1">
-            {searchQuery || statusFilter !== 'all'
+            {statusFilter === 'missed'
+              ? 'Great job! You have attended all your accepted meeting invitations on schedule.'
+              : searchQuery || statusFilter !== 'all'
               ? 'No meetings match your current search and filter criteria.'
               : 'Your meeting history will accumulate here as you host or participate in meetings.'}
           </p>
@@ -148,6 +227,7 @@ export const MeetingHistoryPage = () => {
             const isExpanded = expandedParticipantsMeetingId === meetingId;
             const hasAiSummary = Boolean(item.aiSummary?.summary);
             const hasRecordings = Array.isArray(item.recordings) && item.recordings.length > 0;
+            const isMissed = isMeetingMissed(item, user);
 
             const hostName = item.hostName || item.host?.name || 'Organizer';
             const hostEmail = item.hostEmail || item.host?.email || '';
@@ -155,8 +235,17 @@ export const MeetingHistoryPage = () => {
             return (
               <div
                 key={meetingId}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm transition hover:shadow-md"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm transition hover:shadow-md space-y-3"
               >
+                {isMissed && (
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/60 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs">
+                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                    <span>
+                      You accepted this meeting invitation, but did not join the session before it concluded.
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   {/* Meeting Core Metadata */}
                   <div className="space-y-2 flex-1 min-w-0">
@@ -164,19 +253,26 @@ export const MeetingHistoryPage = () => {
                       <h2 className="font-bold text-slate-900 dark:text-white text-base truncate">
                         {item.title}
                       </h2>
-                      <span
-                        className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
-                          item.status === 'completed'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                            : item.status === 'cancelled'
-                            ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
-                            : item.status === 'ongoing'
-                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 animate-pulse'
-                            : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                        }`}
-                      >
-                        {item.status || 'completed'}
-                      </span>
+                      {isMissed ? (
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" />
+                          <span>Missed</span>
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                            item.status === 'completed'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                              : item.status === 'cancelled'
+                              ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
+                              : item.status === 'ongoing'
+                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 animate-pulse'
+                              : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                          }`}
+                        >
+                          {item.status || 'completed'}
+                        </span>
+                      )}
                       {hasAiSummary && (
                         <span className="text-[10px] font-semibold bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 px-2 py-0.5 rounded-full flex items-center gap-1">
                           <Sparkles className="w-3 h-3" />

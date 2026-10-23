@@ -5,6 +5,8 @@ import userRoutes from './routes/userRoutes.js';
 import meetingRoutes from './routes/meetingRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import searchRoutes from './routes/searchRoutes.js';
+import pollRoutes from './routes/pollRoutes.js';
+import analyticsRoutes from './routes/analyticsRoutes.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
 import { getDbStatus } from './config/db.js';
 
@@ -42,6 +44,8 @@ app.use('/api/users', userRoutes);
 app.use('/api/meetings', meetingRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/search', searchRoutes);
+app.use('/api/polls', pollRoutes);
+app.use('/api/analytics', analyticsRoutes);
 
 // Error handling middleware (only intercepts unmatched /api routes)
 app.use('/api', notFound);

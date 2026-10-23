@@ -687,27 +687,53 @@ export const ScheduleMeetingPage = () => {
                   <span>Email Invitations Delivery Status</span>
                 </span>
                 <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                  {createdMeeting.emailDelivery?.sent ?? selectedInvitees.length} Sent
+                  {createdMeeting.emailDelivery?.sent ?? 0} Sent
                   {createdMeeting.emailDelivery?.failed ? ` (${createdMeeting.emailDelivery.failed} Failed)` : ''}
                 </span>
               </div>
 
               {selectedInvitees.length > 0 ? (
-                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
                   {selectedInvitees.map((p, i) => {
-                    const email = typeof p === 'string' ? p : p.email;
-                    const name = typeof p === 'object' && p.name ? p.name : email;
+                    const rawEmail = typeof p === 'string' ? p : p.email;
+                    const email = rawEmail?.toLowerCase().trim();
+                    const name = typeof p === 'object' && p.name ? p.name : email?.split('@')[0];
+                    const detail = createdMeeting.emailDelivery?.details?.find(
+                      (d) => d.email?.toLowerCase().trim() === email
+                    );
+                    const isFailed = detail?.status === 'failed';
+                    const isSent = detail?.status === 'sent';
+
                     return (
                       <div
                         key={email || i}
-                        className="flex items-center justify-between text-[11px] p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/60"
+                        className={`flex items-center justify-between text-[11px] p-2 rounded-lg border transition ${
+                          isFailed
+                            ? 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/50'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700/60'
+                        }`}
                       >
                         <span className="font-medium text-slate-700 dark:text-slate-300 truncate max-w-[220px]">
                           {name} ({email})
                         </span>
-                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-semibold">
-                          <Check className="w-3 h-3" /> Dispatched
-                        </span>
+                        {isFailed ? (
+                          <span
+                            className="text-rose-600 dark:text-rose-400 flex items-center gap-1 font-semibold text-[10px]"
+                            title={detail?.error || 'Delivery failed'}
+                          >
+                            <AlertCircle className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[120px]">{detail?.error || 'Failed'}</span>
+                          </span>
+                        ) : isSent ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-semibold text-[10px]">
+                            <Check className="w-3 h-3 shrink-0" />
+                            <span>Sent via {detail?.provider === 'resend' ? 'Resend' : 'Email'}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-500 flex items-center gap-1 font-medium text-[10px]">
+                            Dispatched
+                          </span>
+                        )}
                       </div>
                     );
                   })}

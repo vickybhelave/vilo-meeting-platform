@@ -59,8 +59,8 @@ export const DashboardPage = () => {
   const [detailsMeeting, setDetailsMeeting] = useState(null);
   const [editingMeeting, setEditingMeeting] = useState(null);
 
-  // Layout & view preferences
-  const [activeTab, setActiveTab] = useState('today'); // 'today' | 'upcoming' | 'recent'
+  // Layout & view preferences - 3 Options: yesterday, today, ongoing
+  const [activeTab, setActiveTab] = useState('today'); // 'yesterday' | 'today' | 'ongoing'
   const [viewStyle, setViewStyle] = useState('timeline'); // 'timeline' | 'grid'
   const [filterQuery, setFilterQuery] = useState('');
 
@@ -101,11 +101,100 @@ export const DashboardPage = () => {
     };
   }, [refreshMeetings]);
 
-  const todayList = meetings?.today || [];
-  const upcomingList = meetings?.upcoming || [];
-  const recentList = meetings?.recent || [];
   const allList = meetings?.all || [];
   const pendingInvites = invitations?.pending || [];
+  const upcomingList = meetings?.upcoming || [];
+  const recentList = meetings?.recent || [];
+
+  // 1. Yesterday's Meetings (00:00:00 to 23:59:59 yesterday)
+  const yesterdayList = useMemo(() => {
+    const yStart = new Date(
+      currentTime.getFullYear(),
+      currentTime.getMonth(),
+      currentTime.getDate() - 1,
+      0,
+      0,
+      0,
+      0
+    );
+    const yEnd = new Date(
+      currentTime.getFullYear(),
+      currentTime.getMonth(),
+      currentTime.getDate() - 1,
+      23,
+      59,
+      59,
+      999
+    );
+
+    return allList
+      .filter((m) => {
+        const d = new Date(m.scheduledDate || m.startTime);
+        return !isNaN(d.getTime()) && d >= yStart && d <= yEnd;
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.startTime || b.scheduledDate).getTime() -
+          new Date(a.startTime || a.scheduledDate).getTime()
+      );
+  }, [allList, currentTime]);
+
+  // 2. Today's Meetings (00:00:00 to 23:59:59 today)
+  const todayList = useMemo(() => {
+    const tStart = new Date(
+      currentTime.getFullYear(),
+      currentTime.getMonth(),
+      currentTime.getDate(),
+      0,
+      0,
+      0,
+      0
+    );
+    const tEnd = new Date(
+      currentTime.getFullYear(),
+      currentTime.getMonth(),
+      currentTime.getDate(),
+      23,
+      59,
+      59,
+      999
+    );
+
+    const source = meetings?.today && meetings.today.length > 0 ? meetings.today : allList;
+    return source
+      .filter((m) => {
+        const d = new Date(m.scheduledDate || m.startTime);
+        return !isNaN(d.getTime()) && d >= tStart && d <= tEnd && m.status !== 'cancelled';
+      })
+      .sort(
+        (a, b) =>
+          new Date(a.startTime || a.scheduledDate).getTime() -
+          new Date(b.startTime || b.scheduledDate).getTime()
+      );
+  }, [meetings?.today, allList, currentTime]);
+
+  // 3. On Going Meetings (status is 'ongoing' OR currently in meeting time window)
+  const ongoingList = useMemo(() => {
+    const nowMs = currentTime.getTime();
+    return allList
+      .filter((m) => {
+        if (m.status === 'cancelled') return false;
+        if (m.status === 'ongoing') return true;
+
+        const startMs = new Date(m.startTime || m.scheduledDate).getTime();
+        if (isNaN(startMs)) return false;
+        const endMs = m.endTime
+          ? new Date(m.endTime).getTime()
+          : startMs + (m.durationMinutes || 45) * 60000;
+
+        return nowMs >= startMs - 5 * 60000 && nowMs <= endMs && m.status !== 'completed';
+      })
+      .sort(
+        (a, b) =>
+          new Date(a.startTime || a.scheduledDate).getTime() -
+          new Date(b.startTime || b.scheduledDate).getTime()
+      );
+  }, [allList, currentTime]);
 
   // Dynamic greeting
   const greeting = useMemo(() => {
@@ -227,9 +316,16 @@ export const DashboardPage = () => {
     }
   };
 
-  // Filtered list based on active tab and search query
+  // Filtered list based on active tab (yesterday, today, ongoing) and search query
   const displayedMeetings = useMemo(() => {
-    let base = activeTab === 'today' ? todayList : activeTab === 'upcoming' ? upcomingList : recentList;
+    let base = [];
+    if (activeTab === 'yesterday') {
+      base = yesterdayList;
+    } else if (activeTab === 'today') {
+      base = todayList;
+    } else if (activeTab === 'ongoing') {
+      base = ongoingList;
+    }
     if (!filterQuery.trim()) return base;
     const q = filterQuery.toLowerCase().trim();
     return base.filter(
@@ -238,7 +334,7 @@ export const DashboardPage = () => {
         m.meetingCode?.toLowerCase().includes(q) ||
         m.hostName?.toLowerCase().includes(q)
     );
-  }, [activeTab, todayList, upcomingList, recentList, filterQuery]);
+  }, [activeTab, yesterdayList, todayList, ongoingList, filterQuery]);
 
   return (
     <div className="space-y-8 max-w-7xl mx-auto pb-16 font-sans">
@@ -514,29 +610,29 @@ export const DashboardPage = () => {
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-xl p-4 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
-            <CalendarCheck className="w-4 h-4" />
+          <div className="w-9 h-9 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+            <Radio className="w-4 h-4" />
           </div>
           <div>
             <div className="text-lg font-extrabold text-slate-900 dark:text-white leading-none">
-              {upcomingList.length}
+              {ongoingList.length}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-medium">
-              Upcoming Scheduled
+              On Going Live
             </div>
           </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-xl p-4 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center font-bold">
-            <Sparkles className="w-4 h-4" />
+          <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center font-bold">
+            <Clock className="w-4 h-4" />
           </div>
           <div>
             <div className="text-lg font-extrabold text-slate-900 dark:text-white leading-none">
-              {recordedMeetings.length}
+              {yesterdayList.length}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-medium">
-              AI Notes & Records
+              Yesterday's Calls
             </div>
           </div>
         </div>
@@ -567,132 +663,148 @@ export const DashboardPage = () => {
       {/* 6. MAIN WORKSPACE: MEETINGS TIMELINE */}
       <div className="space-y-4">
         {/* Segmented Filter Control & View Switcher */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 rounded-2xl shadow-xs">
-            {/* Segmented Tabs */}
-            <div className="flex items-center gap-1 overflow-x-auto p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setActiveTab('today')}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  activeTab === 'today'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 rounded-2xl shadow-xs">
+          {/* Segmented Tabs: 3 Options (Yesterday, Today, On Going) */}
+          <div className="flex items-center gap-1 overflow-x-auto p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
+            {/* Option 1: Yesterday */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('yesterday')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                activeTab === 'yesterday'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>Yesterday</span>
+              <span className="text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold px-1.5 py-0.2 rounded">
+                {yesterdayList.length}
+              </span>
+            </button>
+
+            {/* Option 2: Today */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('today')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                activeTab === 'today'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>Today's Meetings</span>
+              <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 font-bold px-1.5 py-0.2 rounded">
+                {todayList.length}
+              </span>
+            </button>
+
+            {/* Option 3: On Going */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('ongoing')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                activeTab === 'ongoing'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {ongoingList.length > 0 && (
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              )}
+              <span>On Going</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                  ongoingList.length > 0
+                    ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <span>Today's Meetings</span>
-                <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 font-bold px-1.5 py-0.2 rounded">
-                  {todayList.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('upcoming')}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  activeTab === 'upcoming'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <span>Upcoming</span>
-                <span className="text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold px-1.5 py-0.2 rounded">
-                  {upcomingList.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('recent')}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  activeTab === 'recent'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <span>History & Transcripts</span>
-                <span className="text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold px-1.5 py-0.2 rounded">
-                  {recentList.length}
-                </span>
-              </button>
-            </div>
-
-            {/* Quick Filter Input + Layout Toggle */}
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Filter calls..."
-                  className="pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 w-32 sm:w-40"
-                />
-              </div>
-
-              <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setViewStyle('timeline')}
-                  className={`p-1.5 rounded-md transition cursor-pointer ${
-                    viewStyle === 'timeline'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                  }`}
-                  title="List View"
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewStyle('grid')}
-                  className={`p-1.5 rounded-md transition cursor-pointer ${
-                    viewStyle === 'grid'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                  }`}
-                  title="Grid View"
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+                {ongoingList.length}
+              </span>
+            </button>
           </div>
 
-          {/* Meeting Items List / Grid */}
-          {loading ? (
-            <div className="py-16 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-              <LoadingSpinner size="md" text="Syncing scheduled meetings..." />
+          {/* Quick Filter Input + Layout Toggle */}
+          <div className="flex items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter calls..."
+                className="pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 w-32 sm:w-40"
+              />
             </div>
-          ) : displayedMeetings.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
-              <CalendarCheck className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
-              <div>
-                <h3 className="text-base font-bold text-slate-800 dark:text-slate-200">
-                  {filterQuery
-                    ? 'No matching meetings found'
-                    : activeTab === 'today'
-                    ? 'No meetings scheduled for today'
-                    : activeTab === 'upcoming'
-                    ? 'No upcoming scheduled meetings'
-                    : 'No previous meetings on record'}
-                </h3>
-                <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                  {filterQuery
-                    ? `Try adjusting your filter query "${filterQuery}".`
-                    : 'Get started by creating an instant meeting or planning a scheduled session.'}
-                </p>
-              </div>
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={onOpenCreate}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition cursor-pointer shadow-xs"
-                >
-                  Start Meeting Now
-                </button>
-              </div>
+
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setViewStyle('timeline')}
+                className={`p-1.5 rounded-md transition cursor-pointer ${
+                  viewStyle === 'timeline'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                }`}
+                title="List View"
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewStyle('grid')}
+                className={`p-1.5 rounded-md transition cursor-pointer ${
+                  viewStyle === 'grid'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                }`}
+                title="Grid View"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
             </div>
-          ) : viewStyle === 'timeline' ? (
+          </div>
+        </div>
+
+        {/* Meeting Items List / Grid */}
+        {loading ? (
+          <div className="py-16 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+            <LoadingSpinner size="md" text="Syncing scheduled meetings..." />
+          </div>
+        ) : displayedMeetings.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center space-y-3">
+            <CalendarCheck className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+            <div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-200">
+                {filterQuery
+                  ? 'No matching meetings found'
+                  : activeTab === 'yesterday'
+                  ? 'No meetings from yesterday'
+                  : activeTab === 'today'
+                  ? 'No meetings scheduled for today'
+                  : 'No meetings currently on-going'}
+              </h3>
+              <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+                {filterQuery
+                  ? `Try adjusting your filter query "${filterQuery}".`
+                  : activeTab === 'yesterday'
+                  ? 'There were no recorded meetings on yesterday.'
+                  : activeTab === 'ongoing'
+                  ? 'There are no active live sessions at this moment. You can start an instant meeting or join an existing call.'
+                  : 'Get started by creating an instant meeting or planning a scheduled session.'}
+              </p>
+            </div>
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onOpenCreate}
+                className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition cursor-pointer shadow-xs"
+              >
+                Start Meeting Now
+              </button>
+            </div>
+          </div>
+        ) : viewStyle === 'timeline' ? (
             /* Timeline Style (Polished Executive Row) */
             <div className="space-y-2.5">
               {displayedMeetings.map((item) => {
@@ -884,7 +996,7 @@ export const DashboardPage = () => {
                   meeting={m}
                   currentUser={user}
                   isToday={activeTab === 'today'}
-                  isRecent={activeTab === 'recent'}
+                  isRecent={activeTab === 'yesterday'}
                   onJoin={handleJoin}
                   onDetails={setDetailsMeeting}
                   onEdit={handleEdit}

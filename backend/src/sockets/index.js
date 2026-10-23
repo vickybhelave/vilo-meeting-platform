@@ -12,6 +12,14 @@ import {
   updateParticipantHeartbeat,
   autoCloseMeetingIfEmpty,
 } from '../services/meetingService.js';
+import {
+  createPoll,
+  getPollsForMeeting,
+  castVote,
+  updatePollStatus,
+  togglePollLiveResults,
+  deletePoll,
+} from '../services/pollService.js';
 
 // Heartbeat configuration
 export const HEARTBEAT_INTERVAL_MS = 10000; // 10 seconds between client heartbeats
@@ -680,6 +688,15 @@ export const initializeSockets = (io) => {
         const waitingList = Array.from(roomState.waitingParticipants.values());
         sock.emit('waiting-list-update', { waitingParticipants: waitingList });
       }
+
+      // Synchronize current meeting polls for late joiners
+      getPollsForMeeting(canonicalId, userId, canModerate(role))
+        .then((polls) => {
+          sock.emit('poll:list', { meetingId: canonicalId, polls });
+        })
+        .catch((err) => {
+          logger.warn('[Presence] Error sending initial polls to participant:', err.message);
+        });
 
       if (typeof callback === 'function') {
         callback({ success: true, role, canonicalId });
@@ -1744,7 +1761,272 @@ export const initializeSockets = (io) => {
     });
 
     /**
-     * 8b. PARTICIPANT PRESENCE HEARTBEAT
+     * 8b. LIVE POLLS REAL-TIME EVENTS
+     */
+    // Request all polls for a meeting
+    socket.on('poll:get-all', async ({ meetingId }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        if (!mid) {
+          if (typeof callback === 'function') callback({ error: 'meetingId is required' });
+          return;
+        }
+
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+        const userId = caller?.userId || socket.id;
+        const isMod = canModerate(caller?.role);
+
+        const polls = await getPollsForMeeting(mid, userId, isMod);
+        socket.emit('poll:list', { meetingId: mid, polls });
+        if (typeof callback === 'function') callback({ success: true, polls });
+      } catch (err) {
+        logger.error('[Socket] poll:get-all error:', err.message);
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Create a new poll (Host / Co-Host only)
+    socket.on('poll:create', async (data, callback) => {
+      try {
+        const {
+          meetingId,
+          question,
+          options,
+          type = 'single',
+          isAnonymous = false,
+          showResultsLive = true,
+          allowChangeVote = false,
+          status = 'active',
+        } = data || {};
+
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        if (!caller || !canModerate(caller.role)) {
+          const errMsg = 'Only hosts and co-hosts can create polls.';
+          socket.emit('moderation-error', { message: errMsg });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        const newPoll = await createPoll({
+          meetingId: mid,
+          question,
+          options,
+          type,
+          isAnonymous,
+          showResultsLive,
+          allowChangeVote,
+          status: status || 'active',
+          createdBy: {
+            userId: caller.userId || socket.id,
+            name: caller.name || 'Host',
+            email: caller.email || '',
+            role: caller.role || 'HOST',
+          },
+        });
+
+        // Broadcast to all participants in this meeting room
+        io.in(`meeting_${mid}`).emit('poll:created', {
+          meetingId: mid,
+          poll: newPoll,
+        });
+
+        // If newly created poll is active, trigger new-active toast notification
+        if (newPoll.status === 'active') {
+          io.in(`meeting_${mid}`).emit('poll:new-active', {
+            meetingId: mid,
+            poll: newPoll,
+          });
+        }
+
+        if (typeof callback === 'function') callback({ success: true, poll: newPoll });
+      } catch (err) {
+        logger.error('[Socket] poll:create error:', err.message);
+        socket.emit('poll:error', { message: err.message });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Cast a vote
+    socket.on('poll:vote', async ({ meetingId, pollId, optionIds }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        const voterId = caller?.userId || caller?.sessionId || socket.id;
+        const voterName = caller?.name || 'Participant';
+        const voterEmail = caller?.email || '';
+
+        const result = await castVote({
+          meetingId: mid,
+          pollId,
+          voterId,
+          voterName,
+          voterEmail,
+          optionIds,
+        });
+
+        // Broadcast updated poll metrics in real-time to everyone in the room
+        io.in(`meeting_${mid}`).emit('poll:updated', {
+          meetingId: mid,
+          pollId,
+          poll: result.poll,
+          totalVoters: result.poll.totalVoters,
+          options: result.poll.options,
+        });
+
+        // Send voter-specific confirmation to voter
+        socket.emit('poll:vote-confirmed', {
+          meetingId: mid,
+          pollId,
+          voterId,
+          optionIds: result.optionIds,
+          poll: result.poll,
+        });
+
+        if (typeof callback === 'function') callback({ success: true, ...result });
+      } catch (err) {
+        logger.error('[Socket] poll:vote error:', err.message);
+        socket.emit('poll:error', { message: err.message, pollId });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Launch a draft poll
+    socket.on('poll:launch', async ({ meetingId, pollId }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        if (!caller || !canModerate(caller.role)) {
+          const errMsg = 'Only hosts and co-hosts can launch polls.';
+          socket.emit('moderation-error', { message: errMsg });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        const updatedPoll = await updatePollStatus({
+          meetingId: mid,
+          pollId,
+          status: 'active',
+          actorId: caller.userId,
+        });
+
+        io.in(`meeting_${mid}`).emit('poll:launched', { meetingId: mid, poll: updatedPoll });
+        io.in(`meeting_${mid}`).emit('poll:updated', { meetingId: mid, poll: updatedPoll });
+        io.in(`meeting_${mid}`).emit('poll:new-active', { meetingId: mid, poll: updatedPoll });
+
+        if (typeof callback === 'function') callback({ success: true, poll: updatedPoll });
+      } catch (err) {
+        logger.error('[Socket] poll:launch error:', err.message);
+        socket.emit('poll:error', { message: err.message });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Close an active poll
+    socket.on('poll:close', async ({ meetingId, pollId }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        if (!caller || !canModerate(caller.role)) {
+          const errMsg = 'Only hosts and co-hosts can close polls.';
+          socket.emit('moderation-error', { message: errMsg });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        const updatedPoll = await updatePollStatus({
+          meetingId: mid,
+          pollId,
+          status: 'closed',
+          actorId: caller.userId,
+        });
+
+        io.in(`meeting_${mid}`).emit('poll:closed', { meetingId: mid, poll: updatedPoll });
+        io.in(`meeting_${mid}`).emit('poll:updated', { meetingId: mid, poll: updatedPoll });
+
+        if (typeof callback === 'function') callback({ success: true, poll: updatedPoll });
+      } catch (err) {
+        logger.error('[Socket] poll:close error:', err.message);
+        socket.emit('poll:error', { message: err.message });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Toggle live results visibility
+    socket.on('poll:toggle-results', async ({ meetingId, pollId, showResultsLive }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        if (!caller || !canModerate(caller.role)) {
+          const errMsg = 'Only hosts and co-hosts can change poll visibility.';
+          socket.emit('moderation-error', { message: errMsg });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        const updatedPoll = await togglePollLiveResults({
+          meetingId: mid,
+          pollId,
+          showResultsLive,
+          actorId: caller.userId,
+        });
+
+        io.in(`meeting_${mid}`).emit('poll:updated', { meetingId: mid, poll: updatedPoll });
+
+        if (typeof callback === 'function') callback({ success: true, poll: updatedPoll });
+      } catch (err) {
+        logger.error('[Socket] poll:toggle-results error:', err.message);
+        socket.emit('poll:error', { message: err.message });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    // Delete a poll
+    socket.on('poll:delete', async ({ meetingId, pollId }, callback) => {
+      try {
+        const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        const roomState = activeMeetingRooms.get(mid);
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+
+        if (!caller || !canModerate(caller.role)) {
+          const errMsg = 'Only hosts and co-hosts can delete polls.';
+          socket.emit('moderation-error', { message: errMsg });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        await deletePoll({ meetingId: mid, pollId });
+
+        io.in(`meeting_${mid}`).emit('poll:deleted', { meetingId: mid, pollId });
+
+        if (typeof callback === 'function') callback({ success: true, pollId });
+      } catch (err) {
+        logger.error('[Socket] poll:delete error:', err.message);
+        socket.emit('poll:error', { message: err.message });
+        if (typeof callback === 'function') callback({ error: err.message });
+      }
+    });
+
+    /**
+     * 8c. PARTICIPANT PRESENCE HEARTBEAT
      */
     socket.on('meeting-heartbeat', async ({ meetingId, sessionId }) => {
       const { canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);

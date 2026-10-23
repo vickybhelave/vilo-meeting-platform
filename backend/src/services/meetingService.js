@@ -3,7 +3,7 @@ import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import Invitation, { inMemoryInvitations } from '../models/Invitation.js';
 import User, { inMemoryUsers } from '../models/User.js';
 import { getDbStatus } from '../config/db.js';
-import { createNotification } from './notificationService.js';
+import { createNotification, emitCalendarUpdate } from './notificationService.js';
 import {
   sendMeetingInvitationsEmail,
   sendMeetingCancellationEmail,
@@ -125,6 +125,9 @@ export const scheduleMeetingRecord = async (
     sendReminders = true,
     settings = {},
     invitees = [],
+    privacy = 'default',
+    eventType = 'meeting',
+    color = '#0284c7',
   }
 ) => {
   const meetingId = generateMeetingId();
@@ -147,7 +150,8 @@ export const scheduleMeetingRecord = async (
       name: host.name,
       role: 'host',
       invitationStatus: 'accepted',
-      joinedAt: new Date(),
+      status: 'pending',
+      joinedAt: null,
     },
   ];
 
@@ -164,6 +168,8 @@ export const scheduleMeetingRecord = async (
           role: 'attendee',
           invitationStatus: 'sent',
           reminderStatus: 'pending',
+          status: 'pending',
+          joinedAt: null,
           createdAt: new Date(),
         });
       }
@@ -199,6 +205,9 @@ export const scheduleMeetingRecord = async (
     durationMinutes: Number(durationMinutes) || Math.max(15, Math.round((end - start) / 60000)),
     passcode: passcode?.trim() || '',
     status: 'upcoming',
+    privacy: privacy || 'default',
+    eventType: eventType || 'meeting',
+    color: color || '#0284c7',
     settings: {
       waitingRoom: Boolean(settings.waitingRoom),
       participantScreenShare: settings.participantScreenShare !== false,
@@ -233,6 +242,8 @@ export const scheduleMeetingRecord = async (
       console.error('[MeetingService] Email delivery error:', err);
     }
   }
+
+  emitCalendarUpdate({ type: 'created', meetingId: createdMeeting.meetingId, meeting: createdMeeting });
 
   return {
     ...createdMeeting,
@@ -319,17 +330,92 @@ export const createInvitations = async (meeting, invitees, sender) => {
 export const getUserMeetings = async (userId, userEmail) => {
   const { connected } = getDbStatus();
   const now = new Date();
+  const normEmail = userEmail ? userEmail.trim().toLowerCase() : '';
 
   // Start & end of today in local time
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
   const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
+  // Helper to determine if a meeting was missed by the current user
+  const evaluateIsMissed = (m, acceptedIds) => {
+    const isHost =
+      m.hostId === userId ||
+      m.host?.userId === userId ||
+      (normEmail &&
+        (m.hostEmail?.toLowerCase() === normEmail || m.host?.email?.toLowerCase() === normEmail));
+    if (isHost || m.status === 'cancelled') return false;
+
+    const mIdStr = String(m._id || '');
+    const mCodeStr = String(m.meetingCode || '');
+    const mCanonicalId = String(m.meetingId || '');
+
+    const hasAcceptedInvite =
+      (mIdStr && acceptedIds.has(mIdStr)) ||
+      (mCodeStr && acceptedIds.has(mCodeStr)) ||
+      (mCanonicalId && acceptedIds.has(mCanonicalId));
+
+    const participant = Array.isArray(m.participants)
+      ? m.participants.find(
+          (p) =>
+            (userId && p.userId === userId) ||
+            (normEmail && p.email?.toLowerCase().trim() === normEmail)
+        )
+      : null;
+
+    const isAccepted = hasAcceptedInvite || participant?.invitationStatus === 'accepted';
+    if (!isAccepted) return false;
+
+    // Check if user ever joined
+    const hasJoined = Boolean(
+      participant?.joinedAt ||
+      participant?.sessionId ||
+      participant?.leftAt
+    );
+    if (hasJoined) return false;
+
+    // Invitation accepted, but user never joined and meeting has concluded or elapsed
+    const mStart = new Date(m.startTime || m.startDateTime || m.scheduledDate).getTime();
+    const mEnd = new Date(
+      m.endTime || m.endDateTime || mStart + (Number(m.durationMinutes) || 45) * 60000
+    ).getTime();
+    const isPast = mEnd < now.getTime() || m.status === 'completed';
+
+    return isPast;
+  };
+
   if (connected) {
+    // 1. Fetch user's accepted invitations to catch meetings where invitation was accepted
+    const acceptedMeetingIds = new Set();
+    try {
+      const acceptedInvites = await Invitation.find({
+        $or: [
+          { 'receiver.userId': userId },
+          ...(normEmail ? [{ 'receiver.email': normEmail }] : []),
+        ],
+        status: 'accepted',
+      }).lean();
+
+      acceptedInvites.forEach((inv) => {
+        if (inv.meetingId) acceptedMeetingIds.add(String(inv.meetingId));
+        if (inv.meetingIdString) acceptedMeetingIds.add(String(inv.meetingIdString));
+        if (inv.meetingCode) acceptedMeetingIds.add(String(inv.meetingCode));
+      });
+    } catch (invErr) {
+      console.warn('[MeetingService] Error fetching accepted invitations for missed meetings:', invErr.message);
+    }
+
     const filter = {
       $or: [
         { hostId: userId },
         { 'participants.userId': userId },
-        { 'participants.email': userEmail?.toLowerCase() },
+        ...(normEmail ? [{ 'participants.email': normEmail }] : []),
+        ...(acceptedMeetingIds.size > 0
+          ? [
+              { _id: { $in: Array.from(acceptedMeetingIds).filter((id) => mongoose.isValidObjectId(id)) } },
+              { meetingId: { $in: Array.from(acceptedMeetingIds) } },
+              { meetingCode: { $in: Array.from(acceptedMeetingIds) } },
+            ]
+          : []),
       ],
     };
 
@@ -352,6 +438,11 @@ export const getUserMeetings = async (userId, userEmail) => {
       }
     }
 
+    // Tag each meeting with isMissed
+    all.forEach((m) => {
+      m.isMissed = evaluateIsMissed(m, acceptedMeetingIds);
+    });
+
     // Today's meetings
     const today = all.filter((m) => {
       const d = new Date(m.scheduledDate);
@@ -368,16 +459,35 @@ export const getUserMeetings = async (userId, userEmail) => {
       .filter((m) => new Date(m.scheduledDate) < now || m.status === 'completed')
       .slice(0, 15);
 
-    return { today, upcoming, recent, all };
+    // Missed meetings
+    const missed = all.filter((m) => m.isMissed);
+
+    return { today, upcoming, recent, missed, all };
   }
 
   // Fallback in-memory
+  const acceptedMeetingIdsMem = new Set();
+  inMemoryInvitations
+    .filter(
+      (i) =>
+        (i.receiver?.userId === userId || (normEmail && i.receiver?.email?.toLowerCase() === normEmail)) &&
+        i.status === 'accepted'
+    )
+    .forEach((inv) => {
+      if (inv.meetingId) acceptedMeetingIdsMem.add(String(inv.meetingId));
+      if (inv.meetingIdString) acceptedMeetingIdsMem.add(String(inv.meetingIdString));
+      if (inv.meetingCode) acceptedMeetingIdsMem.add(String(inv.meetingCode));
+    });
+
   const userMeetings = inMemoryMeetings.filter(
     (m) =>
       m.hostId === userId ||
       m.participants?.some(
-        (p) => p.userId === userId || p.email?.toLowerCase() === userEmail?.toLowerCase()
-      )
+        (p) => p.userId === userId || p.email?.toLowerCase() === normEmail
+      ) ||
+      acceptedMeetingIdsMem.has(String(m._id)) ||
+      acceptedMeetingIdsMem.has(String(m.meetingId)) ||
+      acceptedMeetingIdsMem.has(String(m.meetingCode))
   );
 
   const liveCheckerMem = getLiveMeetingChecker();
@@ -396,6 +506,10 @@ export const getUserMeetings = async (userId, userEmail) => {
     }
   }
 
+  userMeetings.forEach((m) => {
+    m.isMissed = evaluateIsMissed(m, acceptedMeetingIdsMem);
+  });
+
   const today = userMeetings.filter((m) => {
     const d = new Date(m.scheduledDate);
     return d >= startOfToday && d <= endOfToday && m.status !== 'cancelled';
@@ -410,7 +524,9 @@ export const getUserMeetings = async (userId, userEmail) => {
     .sort((a, b) => new Date(b.scheduledDate) - new Date(a.scheduledDate))
     .slice(0, 15);
 
-  return { today, upcoming, recent, all: userMeetings };
+  const missed = userMeetings.filter((m) => m.isMissed);
+
+  return { today, upcoming, recent, missed, all: userMeetings };
 };
 
 /**
@@ -577,6 +693,7 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
         console.error('[MeetingService] Update email failed:', err.message)
       );
     }
+    emitCalendarUpdate({ type: 'updated', meetingId: updated.meetingId, meeting: updated });
     return updated;
   }
 
@@ -608,6 +725,7 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
         console.error('[MeetingService] Update email failed:', err.message)
       );
     }
+    emitCalendarUpdate({ type: 'updated', meetingId: inMemoryMeetings[memIdx].meetingId, meeting: inMemoryMeetings[memIdx] });
     return inMemoryMeetings[memIdx];
   }
 
@@ -690,6 +808,7 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid) => {
     sendMeetingCancellationEmail(meeting, { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
       console.error('[MeetingService] Cancellation email failed:', err.message)
     );
+    emitCalendarUpdate({ type: 'cancelled', meetingId: meeting.meetingId, meetingIdOrCode });
   };
 
   if (connected) {
@@ -841,19 +960,64 @@ export const respondToInvitation = async (invitationId, status, user) => {
     invitation.status = status;
     await invitation.save();
 
-    // If accepted, add user to meeting participants
+    // If accepted, add or update user in meeting participants with accepted invitation status
     if (status === 'accepted' && invitation.meetingId) {
-      await Meeting.findByIdAndUpdate(invitation.meetingId, {
-        $addToSet: {
-          participants: {
-            userId: user.firebaseUid,
-            email: user.email,
-            name: user.name,
-            role: 'attendee',
-            joinedAt: new Date(),
-          },
-        },
-      });
+      if (connected) {
+        const meeting = await Meeting.findById(invitation.meetingId);
+        if (meeting) {
+          if (!meeting.participants) meeting.participants = [];
+          const pIdx = meeting.participants.findIndex(
+            (p) =>
+              (user.firebaseUid && p.userId === user.firebaseUid) ||
+              (p.email && p.email.toLowerCase() === email)
+          );
+          if (pIdx >= 0) {
+            meeting.participants[pIdx].invitationStatus = 'accepted';
+            meeting.participants[pIdx].userId = user.firebaseUid;
+            meeting.participants[pIdx].name = user.name || meeting.participants[pIdx].name;
+          } else {
+            meeting.participants.push({
+              userId: user.firebaseUid,
+              email: user.email,
+              name: user.name,
+              role: 'attendee',
+              invitationStatus: 'accepted',
+              status: 'pending',
+              joinedAt: null,
+            });
+          }
+          await meeting.save();
+        }
+      } else {
+        const memMeeting = inMemoryMeetings.find(
+          (m) =>
+            String(m._id) === String(invitation.meetingId) ||
+            m.meetingId === invitation.meetingIdString
+        );
+        if (memMeeting) {
+          if (!memMeeting.participants) memMeeting.participants = [];
+          const pIdx = memMeeting.participants.findIndex(
+            (p) =>
+              (user.firebaseUid && p.userId === user.firebaseUid) ||
+              (p.email && p.email.toLowerCase() === email)
+          );
+          if (pIdx >= 0) {
+            memMeeting.participants[pIdx].invitationStatus = 'accepted';
+            memMeeting.participants[pIdx].userId = user.firebaseUid;
+            memMeeting.participants[pIdx].name = user.name || memMeeting.participants[pIdx].name;
+          } else {
+            memMeeting.participants.push({
+              userId: user.firebaseUid,
+              email: user.email,
+              name: user.name,
+              role: 'attendee',
+              invitationStatus: 'accepted',
+              status: 'pending',
+              joinedAt: null,
+            });
+          }
+        }
+      }
     }
 
     // Notify meeting host/organizer
@@ -940,6 +1104,9 @@ export const recordParticipantConnected = async (meetingIdOrCode, participantDat
         if (existingIdx >= 0) {
           meeting.participants[existingIdx].status = 'connected';
           meeting.participants[existingIdx].sessionId = sessionId;
+          if (!meeting.participants[existingIdx].joinedAt) {
+            meeting.participants[existingIdx].joinedAt = now;
+          }
           meeting.participants[existingIdx].leftAt = null;
           meeting.participants[existingIdx].lastHeartbeatAt = now;
         } else {
@@ -977,6 +1144,9 @@ export const recordParticipantConnected = async (meetingIdOrCode, participantDat
     if (pIdx >= 0) {
       memMeeting.participants[pIdx].status = 'connected';
       memMeeting.participants[pIdx].sessionId = sessionId;
+      if (!memMeeting.participants[pIdx].joinedAt) {
+        memMeeting.participants[pIdx].joinedAt = now;
+      }
       memMeeting.participants[pIdx].leftAt = null;
       memMeeting.participants[pIdx].lastHeartbeatAt = now;
     } else {
@@ -1140,4 +1310,376 @@ export const autoCloseMeetingIfEmpty = async (meetingIdOrCode) => {
     }
   }
 };
+
+/**
+ * Get shared calendar for another user (or current user) with privacy masking
+ */
+export const getUserSharedCalendar = async (targetUserId, requestingUser) => {
+  const { connected } = getDbStatus();
+  const reqUid = requestingUser?.firebaseUid || requestingUser?.uid || '';
+  const reqEmail = (requestingUser?.email || '').toLowerCase().trim();
+
+  // Find target user
+  let targetUser = null;
+  if (connected) {
+    targetUser = await User.findOne({
+      $or: [{ firebaseUid: targetUserId }, { _id: mongoose.isValidObjectId(targetUserId) ? targetUserId : null }],
+    }).lean();
+  } else {
+    targetUser = Array.from(inMemoryUsers.values()).find(
+      (u) => u.firebaseUid === targetUserId || u._id === targetUserId
+    );
+  }
+
+  if (!targetUser) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const isSelf = targetUser.firebaseUid === reqUid;
+  const calendarPrefs = targetUser.preferences?.calendar || {};
+  const sharingPermission = calendarPrefs.sharingPermission || 'availability_only';
+  const workingHours = calendarPrefs.workingHours || { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] };
+
+  // If private and not self, return no meetings
+  if (!isSelf && sharingPermission === 'private') {
+    return {
+      targetUser: {
+        firebaseUid: targetUser.firebaseUid,
+        name: targetUser.name,
+        email: targetUser.email,
+        profilePhoto: targetUser.profilePhoto,
+      },
+      sharingPermission: 'private',
+      workingHours,
+      meetings: [],
+    };
+  }
+
+  // Fetch target user's non-cancelled meetings
+  let targetMeetings = [];
+  const targetEmail = targetUser.email.toLowerCase().trim();
+
+  if (connected) {
+    targetMeetings = await Meeting.find({
+      $or: [
+        { hostId: targetUser.firebaseUid },
+        { 'participants.userId': targetUser.firebaseUid },
+        { 'participants.email': targetEmail },
+      ],
+      status: { $ne: 'cancelled' },
+    })
+      .sort({ scheduledDate: 1, startTime: 1 })
+      .lean();
+  } else {
+    targetMeetings = inMemoryMeetings.filter((m) => {
+      if (m.status === 'cancelled') return false;
+      const isHost = m.hostId === targetUser.firebaseUid;
+      const isPart = m.participants?.some(
+        (p) => p.userId === targetUser.firebaseUid || p.email?.toLowerCase() === targetEmail
+      );
+      return isHost || isPart;
+    });
+  }
+
+  // Process meetings according to privacy
+  const sanitizedMeetings = targetMeetings.map((m) => {
+    const isMeetingParticipant =
+      isSelf ||
+      m.hostId === reqUid ||
+      m.participants?.some((p) => (reqUid && p.userId === reqUid) || (reqEmail && p.email?.toLowerCase() === reqEmail));
+
+    // Full access if self or participant
+    if (isMeetingParticipant || sharingPermission === 'details') {
+      // Check if meeting has private flag
+      if (!isMeetingParticipant && (m.privacy === 'private' || m.privacy === 'busy_only')) {
+        return {
+          _id: 'busy_' + (m._id || m.meetingId),
+          meetingId: 'busy_' + (m._id || m.meetingId),
+          title: 'Busy',
+          description: '',
+          startTime: m.startTime || m.startDateTime || m.scheduledDate,
+          endTime: m.endTime || m.endDateTime || new Date(new Date(m.startTime || m.scheduledDate).getTime() + (m.durationMinutes || 45) * 60000),
+          durationMinutes: m.durationMinutes || 45,
+          status: 'busy',
+          isBusyOnly: true,
+          eventType: 'busy',
+          color: '#94a3b8',
+          hostName: targetUser.name,
+          isShared: true,
+        };
+      }
+
+      return {
+        ...m,
+        isShared: !isSelf,
+        targetUserName: targetUser.name,
+      };
+    }
+
+    // Otherwise availability_only: mask details!
+    return {
+      _id: 'busy_' + (m._id || m.meetingId),
+      meetingId: 'busy_' + (m._id || m.meetingId),
+      title: 'Busy',
+      description: '',
+      meetingCode: '',
+      meetingUrl: '',
+      passcode: '',
+      startTime: m.startTime || m.startDateTime || m.scheduledDate,
+      endTime: m.endTime || m.endDateTime || new Date(new Date(m.startTime || m.scheduledDate).getTime() + (m.durationMinutes || 45) * 60000),
+      durationMinutes: m.durationMinutes || 45,
+      status: 'busy',
+      isBusyOnly: true,
+      eventType: 'busy',
+      color: '#94a3b8',
+      hostName: targetUser.name,
+      isShared: true,
+    };
+  });
+
+  return {
+    targetUser: {
+      firebaseUid: targetUser.firebaseUid,
+      name: targetUser.name,
+      email: targetUser.email,
+      profilePhoto: targetUser.profilePhoto,
+    },
+    sharingPermission,
+    workingHours,
+    meetings: sanitizedMeetings,
+  };
+};
+
+/**
+ * Get availability time slots for a person on a specific date
+ */
+export const getUserAvailability = async (targetUserId, dateStr, durationMinutes = 30) => {
+  const { connected } = getDbStatus();
+  const dur = Number(durationMinutes) || 30;
+
+  // Find user
+  let user = null;
+  if (connected) {
+    user = await User.findOne({
+      $or: [{ firebaseUid: targetUserId }, { _id: mongoose.isValidObjectId(targetUserId) ? targetUserId : null }],
+    }).lean();
+  } else {
+    user = Array.from(inMemoryUsers.values()).find(
+      (u) => u.firebaseUid === targetUserId || u._id === targetUserId
+    );
+  }
+
+  if (!user) {
+    const error = new Error('User not found');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const workingHours = user.preferences?.calendar?.workingHours || { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] };
+  const targetEmail = user.email.toLowerCase().trim();
+
+  // Parse date
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const targetDate = new Date(year, month - 1, day);
+  const dayOfWeek = targetDate.getDay();
+
+  // Check if working day
+  const isWorkingDay = Array.isArray(workingHours.days) ? workingHours.days.includes(dayOfWeek) : true;
+
+  // Fetch meetings for that day
+  const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
+  const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
+
+  let dayMeetings = [];
+  if (connected) {
+    dayMeetings = await Meeting.find({
+      $or: [
+        { hostId: user.firebaseUid },
+        { 'participants.userId': user.firebaseUid },
+        { 'participants.email': targetEmail },
+      ],
+      status: { $ne: 'cancelled' },
+      startTime: { $gte: startOfDay, $lte: endOfDay },
+    }).lean();
+  } else {
+    dayMeetings = inMemoryMeetings.filter((m) => {
+      if (m.status === 'cancelled') return false;
+      const isHost = m.hostId === user.firebaseUid;
+      const isPart = m.participants?.some(
+        (p) => p.userId === user.firebaseUid || p.email?.toLowerCase() === targetEmail
+      );
+      if (!isHost && !isPart) return false;
+      const mDate = new Date(m.startTime || m.scheduledDate);
+      return mDate >= startOfDay && mDate <= endOfDay;
+    });
+  }
+
+  // Parse working hours
+  const [startH, startM] = (workingHours.start || '09:00').split(':').map(Number);
+  const [endH, endM] = (workingHours.end || '17:00').split(':').map(Number);
+
+  const startMinutes = (isNaN(startH) ? 9 : startH) * 60 + (isNaN(startM) ? 0 : startM);
+  const endMinutes = (isNaN(endH) ? 17 : endH) * 60 + (isNaN(endM) ? 0 : endM);
+
+  const slots = [];
+  const now = new Date();
+
+  for (let m = startMinutes; m + dur <= endMinutes; m += dur) {
+    const slotHour = Math.floor(m / 60);
+    const slotMin = m % 60;
+    const slotStart = new Date(year, month - 1, day, slotHour, slotMin, 0);
+    const slotEnd = new Date(slotStart.getTime() + dur * 60000);
+
+    // Is in past?
+    if (slotEnd < now) {
+      continue;
+    }
+
+    // Check collision with existing meetings
+    const hasConflict = dayMeetings.some((mtg) => {
+      const mtgStart = new Date(mtg.startTime || mtg.scheduledDate).getTime();
+      const mtgEnd = new Date(
+        mtg.endTime || mtgStart + (Number(mtg.durationMinutes) || 45) * 60000
+      ).getTime();
+      return slotStart.getTime() < mtgEnd && slotEnd.getTime() > mtgStart;
+    });
+
+    const timeLabel = `${String(slotHour % 12 || 12).padStart(2, '0')}:${String(slotMin).padStart(2, '0')} ${slotHour >= 12 ? 'PM' : 'AM'}`;
+
+    slots.push({
+      time: timeLabel,
+      start: slotStart.toISOString(),
+      end: slotEnd.toISOString(),
+      available: !hasConflict && isWorkingDay,
+      durationMinutes: dur,
+    });
+  }
+
+  return {
+    date: dateStr,
+    workingHours,
+    isWorkingDay,
+    slots,
+  };
+};
+
+/**
+ * Safely book a meeting slot with another user
+ */
+export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) => {
+  const { connected } = getDbStatus();
+
+  // Find target user
+  let targetUser = null;
+  if (connected) {
+    targetUser = await User.findOne({
+      $or: [{ firebaseUid: targetUserId }, { _id: mongoose.isValidObjectId(targetUserId) ? targetUserId : null }],
+    }).lean();
+  } else {
+    targetUser = Array.from(inMemoryUsers.values()).find(
+      (u) => u.firebaseUid === targetUserId || u._id === targetUserId
+    );
+  }
+
+  if (!targetUser) {
+    const error = new Error('The person you are trying to book with was not found.');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  let start;
+  if (bookingData.startTime && String(bookingData.startTime).includes('T')) {
+    start = new Date(bookingData.startTime);
+  } else if (bookingData.date && bookingData.startTime) {
+    start = new Date(`${bookingData.date}T${bookingData.startTime}:00`);
+  } else {
+    start = new Date(bookingData.startTime);
+  }
+
+  const duration = Number(bookingData.durationMinutes) || 30;
+  const end = bookingData.endTime ? new Date(bookingData.endTime) : new Date(start.getTime() + duration * 60000);
+
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) {
+    const error = new Error('Invalid booking start or end time');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // Conflict check on target user's calendar
+  const targetEmail = targetUser.email.toLowerCase().trim();
+  let conflictingMeeting = null;
+
+  if (connected) {
+    conflictingMeeting = await Meeting.findOne({
+      $or: [
+        { hostId: targetUser.firebaseUid },
+        { 'participants.userId': targetUser.firebaseUid },
+        { 'participants.email': targetEmail },
+      ],
+      status: { $ne: 'cancelled' },
+      $and: [{ startTime: { $lt: end } }, { endTime: { $gt: start } }],
+    });
+  } else {
+    conflictingMeeting = inMemoryMeetings.find((m) => {
+      if (m.status === 'cancelled') return false;
+      const isHost = m.hostId === targetUser.firebaseUid;
+      const isPart = m.participants?.some(
+        (p) => p.userId === targetUser.firebaseUid || p.email?.toLowerCase() === targetEmail
+      );
+      if (!isHost && !isPart) return false;
+      const mStart = new Date(m.startTime || m.scheduledDate).getTime();
+      const mEnd = new Date(m.endTime || mStart + (Number(m.durationMinutes) || 45) * 60000).getTime();
+      return start.getTime() < mEnd && end.getTime() > mStart;
+    });
+  }
+
+  if (conflictingMeeting) {
+    const error = new Error('This time slot is no longer available. Please select another slot.');
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // Create meeting
+  const meetingPayload = {
+    title: bookingData.title?.trim() || `Meeting with ${targetUser.name}`,
+    description: bookingData.description?.trim() || `Booked session via Vilo Calendar`,
+    date: start.toISOString().split('T')[0],
+    startTime: start.toISOString(),
+    endTime: end.toISOString(),
+    durationMinutes: duration,
+    timeZone: bookingData.timeZone || 'UTC',
+    passcode: bookingData.passcode || '',
+    invitees: [{ email: targetUser.email, name: targetUser.name, firebaseUid: targetUser.firebaseUid }],
+    settings: {
+      waitingRoom: false,
+      chatEnabled: true,
+      participantScreenShare: true,
+    },
+    eventType: 'booking',
+    color: '#0284c7',
+  };
+
+  const createdMeeting = await scheduleMeetingRecord(organizerUser, meetingPayload);
+
+  // Notify target user
+  createNotification({
+    userId: targetUser.firebaseUid,
+    userEmail: targetUser.email,
+    type: 'meeting_invitation',
+    title: 'New Meeting Booked',
+    message: `${organizerUser.name} booked a meeting "${createdMeeting.title}" with you on ${start.toLocaleDateString()}.`,
+    meetingId: createdMeeting.meetingCode || createdMeeting.meetingId,
+    meetingTitle: createdMeeting.title,
+    actor: {
+      userId: organizerUser.firebaseUid,
+      name: organizerUser.name,
+      email: organizerUser.email,
+    },
+  });
+
+  return createdMeeting;
+};
+
 

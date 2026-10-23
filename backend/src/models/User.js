@@ -77,6 +77,21 @@ const userSchema = new mongoose.Schema(
       security: {
         requirePasscode: { type: Boolean, default: false },
       },
+      calendar: {
+        sharingPermission: {
+          type: String,
+          enum: ['availability_only', 'details', 'private'],
+          default: 'availability_only',
+        },
+        workingHours: {
+          start: { type: String, default: '09:00' },
+          end: { type: String, default: '17:00' },
+          days: { type: [Number], default: [1, 2, 3, 4, 5] }, // 1=Mon ... 5=Fri
+        },
+        timezone: { type: String, default: 'auto' },
+        defaultView: { type: String, default: 'day' },
+        firstDayOfWeek: { type: Number, default: 0 }, // 0=Sun, 1=Mon
+      },
     },
   },
   {

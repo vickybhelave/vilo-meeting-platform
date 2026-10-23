@@ -12,6 +12,7 @@ import {
   LogIn,
   ChevronRight,
   Shield,
+  BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
@@ -27,6 +28,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
   const workspaceLinks = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
+    { name: 'Analytics', path: '/analytics', icon: BarChart3 },
     { name: 'Calendar', path: '/calendar', icon: Calendar },
     { name: 'Schedule Meeting', path: '/meetings/schedule', icon: CalendarPlus },
     { name: 'Meeting History', path: '/history', icon: History },
