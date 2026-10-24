@@ -10,9 +10,12 @@ import {
   ChevronRight,
   Shield,
   Send,
+  Repeat,
 } from 'lucide-react';
 import { calendarService } from '../../services/calendarService.js';
 import UserAvatar from '../UserAvatar.jsx';
+import { RecurrenceSelector } from './RecurrenceSelector.jsx';
+import { ConflictReviewModal } from './ConflictReviewModal.jsx';
 
 export const BookMeetingModal = ({
   isOpen,
@@ -42,6 +45,9 @@ export const BookMeetingModal = ({
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [recurrence, setRecurrence] = useState({ pattern: 'none', summary: 'Does not repeat' });
+  const [detectedConflicts, setDetectedConflicts] = useState([]);
+  const [showConflictModal, setShowConflictModal] = useState(false);
 
   // Fetch slots whenever selectedDate, duration, or targetPerson changes
   useEffect(() => {
@@ -52,6 +58,8 @@ export const BookMeetingModal = ({
       setLoadingSlots(true);
       setError('');
       setSelectedSlot(null);
+      setDetectedConflicts([]);
+      setShowConflictModal(false);
       try {
         const targetId = targetPerson._id || targetPerson.id || targetPerson.firebaseUid;
         const data = await calendarService.getUserAvailability(
@@ -80,8 +88,8 @@ export const BookMeetingModal = ({
 
   if (!isOpen || !targetPerson) return null;
 
-  const handleBook = async (e) => {
-    e.preventDefault();
+  const handleBook = async (e, skipConflicts = false) => {
+    if (e) e.preventDefault();
     if (!selectedSlot) {
       setError('Please select an available time slot.');
       return;
@@ -117,6 +125,8 @@ export const BookMeetingModal = ({
         startTime: selectedSlot.start,
         durationMinutes: Number(duration),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        recurrence,
+        skipConflicts,
       });
 
       if (onBookingSuccess) {
@@ -124,12 +134,22 @@ export const BookMeetingModal = ({
       }
       onClose();
     } catch (err) {
-      console.error(err);
-      setError(
-        typeof err === 'string'
-          ? err
-          : err.response?.data?.message || err.message || 'Failed to book slot. It may have already been booked.'
-      );
+      console.error('Book calendar slot error:', err);
+      const conflictList =
+        err.conflicts ||
+        err.response?.data?.conflicts ||
+        err.response?.data?.data?.conflicts;
+
+      if (conflictList && conflictList.length > 0) {
+        setDetectedConflicts(conflictList);
+        setShowConflictModal(true);
+      } else {
+        setError(
+          typeof err === 'string'
+            ? err
+            : err.response?.data?.message || err.message || 'Failed to book slot. It may have already been booked.'
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -249,6 +269,19 @@ export const BookMeetingModal = ({
             </div>
           </div>
 
+          {/* Repeat Dropdown */}
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
+            <div className="flex items-center gap-2">
+              <Repeat className="w-4 h-4 text-blue-500 shrink-0" />
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Repeat booking</span>
+            </div>
+            <RecurrenceSelector
+              value={recurrence}
+              onChange={setRecurrence}
+              startDate={new Date(selectedDate)}
+            />
+          </div>
+
           {/* Time Slots */}
           <div>
             <div className="flex items-center justify-between mb-2">
@@ -351,6 +384,21 @@ export const BookMeetingModal = ({
           </button>
         </div>
       </div>
+
+      {showConflictModal && (
+        <ConflictReviewModal
+          isOpen={showConflictModal}
+          onClose={() => setShowConflictModal(false)}
+          conflicts={detectedConflicts}
+          onSkipConflicts={() => {
+            setShowConflictModal(false);
+            handleBook(null, true);
+          }}
+          onAdjustSchedule={() => {
+            setShowConflictModal(false);
+          }}
+        />
+      )}
     </div>
   );
 };

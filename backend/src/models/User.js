@@ -55,6 +55,39 @@ const userSchema = new mongoose.Schema(
         participantJoined: { type: Boolean, default: true },
         waitingRoom: { type: Boolean, default: true },
         soundAlerts: { type: Boolean, default: true },
+        inApp: { type: Boolean, default: true },
+        browserPush: { type: Boolean, default: true },
+        email: { type: Boolean, default: true },
+        defaultReminderMinutes: { type: Number, default: 10 },
+        defaultReminderUnit: { type: String, default: 'minute' },
+        defaultReminders: {
+          type: [
+            {
+              minutesBefore: { type: Number, default: 10 },
+              unit: { type: String, default: 'minute' },
+              value: { type: Number, default: 10 },
+            },
+          ],
+          default: [{ minutesBefore: 10, unit: 'minute', value: 10 }],
+        },
+        quietHours: {
+          enabled: { type: Boolean, default: false },
+          start: { type: String, default: '22:00' },
+          end: { type: String, default: '08:00' },
+        },
+        pushSubscriptions: {
+          type: [
+            {
+              endpoint: String,
+              keys: {
+                p256dh: String,
+                auth: String,
+              },
+              createdAt: { type: Date, default: Date.now },
+            },
+          ],
+          default: [],
+        },
       },
       meeting: {
         waitingRoom: { type: Boolean, default: false },
@@ -95,11 +128,16 @@ const userSchema = new mongoose.Schema(
     },
   },
   {
-    timestamps: false,
+    timestamps: true,
     toJSON: { virtuals: true },
     toObject: { virtuals: true },
   }
 );
+
+// Search and directory query indexes
+userSchema.index({ name: 1, email: 1 });
+userSchema.index({ name: 1 });
+userSchema.index({ 'preferences.privacy.searchVisibility': 1 });
 
 // Fallback in-memory store for when MongoDB is disconnected during preview/local sandbox
 export const inMemoryUsers = new Map();

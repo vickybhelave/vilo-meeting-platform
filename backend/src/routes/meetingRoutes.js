@@ -26,6 +26,7 @@ import {
   getSharedCalendar,
   getAvailability,
   bookCalendarSlot,
+  validateRecurrence,
 } from '../controllers/meetingController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
@@ -40,6 +41,7 @@ router.use(protect);
 router.post('/', createMeeting);
 router.post('/instant', createInstant);
 router.post('/schedule', schedule);
+router.post('/validate-recurrence', validateRecurrence);
 router.post('/test-email', testEmail);
 
 // Meeting queries

@@ -4,7 +4,18 @@ import {
   formatTimeRange,
   HOUR_HEIGHT,
 } from '../../utils/calendarLayout.js';
-import { Video, Clock, Users, Shield, Lock } from 'lucide-react';
+import {
+  Video,
+  Clock,
+  Users,
+  Shield,
+  Lock,
+  Repeat,
+  Target,
+  CheckSquare,
+  Calendar as CalendarIcon,
+  Moon,
+} from 'lucide-react';
 
 export const DayView = ({
   selectedDate,
@@ -59,18 +70,71 @@ export const DayView = ({
   const dayOfWeekName = selectedDate.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase();
   const dayNumber = selectedDate.getDate();
 
+  const getTypeDetails = (ev) => {
+    const type = ev.eventType || 'meeting';
+    const isTaskCompleted = type === 'task' && ev.taskStatus === 'completed';
+
+    if (ev.isBusyOnly || type === 'busy') {
+      return {
+        icon: <Lock className="w-3 h-3 shrink-0" />,
+        className: 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300',
+      };
+    }
+    if (ev.status === 'cancelled') {
+      return {
+        icon: <Video className="w-3 h-3 shrink-0" />,
+        className: 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 line-through',
+      };
+    }
+    if (ev.isShared) {
+      return {
+        icon: <Video className="w-3 h-3 shrink-0" />,
+        className: 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100',
+      };
+    }
+
+    switch (type) {
+      case 'goal':
+        return {
+          icon: <Target className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />,
+          className: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 text-emerald-900 dark:text-emerald-200',
+          badge: ev.progress !== undefined ? `${ev.progress}%` : null,
+        };
+      case 'task':
+        return {
+          icon: <CheckSquare className="w-3 h-3 shrink-0 text-indigo-600 dark:text-indigo-400" />,
+          className: isTaskCompleted
+            ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 line-through'
+            : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 text-indigo-900 dark:text-indigo-200',
+        };
+      case 'event':
+        return {
+          icon: <CalendarIcon className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />,
+          className: 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 text-amber-900 dark:text-amber-200',
+        };
+      case 'focus':
+        return {
+          icon: <Moon className="w-3 h-3 shrink-0 text-purple-600 dark:text-purple-400" />,
+          className: 'bg-purple-50 dark:bg-purple-950/50 border-purple-400 text-purple-900 dark:text-purple-200',
+        };
+      default:
+        return {
+          icon: <Video className="w-3 h-3 shrink-0 text-[#0284c7] dark:text-sky-300" />,
+          className: 'bg-[#e8f0fe] dark:bg-sky-950/50 border-[#0284c7] text-[#0284c7] dark:text-sky-200',
+        };
+    }
+  };
+
   return (
     <div className="flex-1 flex flex-col h-full bg-white dark:bg-slate-900 overflow-hidden select-none">
       {/* Top Header: Day Name + Date Badge */}
       <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-10">
-        {/* Timezone label in top-left gutter (matches screenshot e.g. "GMT+05:30") */}
         <div className="w-16 sm:w-20 shrink-0 text-right pr-2 sm:pr-3 py-3">
           <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 font-mono">
             {timezone}
           </span>
         </div>
 
-        {/* Selected Day Header Column (matches screenshot: "FRI", circular blue "23") */}
         <div className="flex-1 pl-4 py-2 flex flex-col items-start">
           <span
             className={`text-xs font-bold tracking-wider ${
@@ -145,24 +209,21 @@ export const DayView = ({
               );
             })}
 
-            {/* Red Current-Time Line (Matches reference screenshot with indicator dot on left) */}
+            {/* Red Current-Time Line */}
             {isToday && (
               <div
                 className="absolute left-0 right-0 z-20 pointer-events-none flex items-center"
                 style={{ top: `${(currentMinutes / 60) * HOUR_HEIGHT}px` }}
               >
-                {/* Red circle dot on left */}
                 <div className="w-3 h-3 rounded-full bg-red-600 -ml-1.5 shadow-xs ring-2 ring-white dark:ring-slate-900 shrink-0" />
-                {/* Red horizontal line across grid */}
                 <div className="h-[2px] bg-red-600 w-full" />
               </div>
             )}
 
             {/* Rendered Events (Side-by-side with overlapping support) */}
             {positionedEvents.map((ev) => {
+              const { icon, className, badge } = getTypeDetails(ev);
               const isBusy = ev.isBusyOnly || ev.eventType === 'busy';
-              const isShared = ev.isShared;
-              const isCancelled = ev.status === 'cancelled';
 
               return (
                 <div
@@ -177,30 +238,31 @@ export const DayView = ({
                     left: `${ev.leftPercent}%`,
                     width: `${ev.widthPercent}%`,
                   }}
-                  className={`absolute rounded-xl px-2.5 py-1.5 overflow-hidden transition shadow-2xs hover:shadow-md cursor-pointer border select-none ${
-                    isBusy
-                      ? 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                      : isCancelled
-                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 line-through'
-                      : isShared
-                      ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
-                      : 'bg-[#e8f0fe] dark:bg-sky-950/50 border border-[#039be5] text-[#039be5] dark:text-sky-300'
-                  }`}
+                  className={`absolute rounded-xl px-2.5 py-1.5 overflow-hidden transition shadow-2xs hover:shadow-md cursor-pointer border select-none ${className}`}
                   title={`${ev.title} (${formatTimeRange(ev.startTime, ev.endTime, ev.durationMinutes)})`}
                 >
                   <div className="flex items-start justify-between gap-1 leading-tight">
-                    <span className="font-semibold text-xs truncate">
-                      {ev.title}
+                    <span className="font-semibold text-xs truncate flex items-center gap-1.5">
+                      {icon}
+                      {(ev.isRecurring || ev.seriesId) && (
+                        <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                      )}
+                      <span className="truncate">{ev.title}</span>
+                      {badge && (
+                        <span className="text-[10px] font-bold px-1 rounded bg-emerald-200/60 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200">
+                          {badge}
+                        </span>
+                      )}
                       {ev.height <= 36 ? `, ${formatTimeRange(ev.startTime, ev.endTime, ev.durationMinutes).split('–')[0].trim()}` : ''}
                     </span>
                     {isBusy && <Lock className="w-3 h-3 text-slate-400 shrink-0" />}
                   </div>
 
                   {ev.height > 36 && (
-                    <div className="text-[11px] font-medium opacity-90 mt-0.5 truncate text-[#0288d1] dark:text-sky-200">
+                    <div className="text-[11px] font-medium opacity-90 mt-0.5 truncate">
                       <span>{formatTimeRange(ev.startTime, ev.endTime, ev.durationMinutes)}</span>
                       {ev.hostName && !isBusy && (
-                        <span className="text-slate-500 dark:text-slate-400 ml-1.5">• {ev.hostName}</span>
+                        <span className="opacity-75 ml-1.5">• {ev.hostName}</span>
                       )}
                     </div>
                   )}
@@ -213,3 +275,7 @@ export const DayView = ({
     </div>
   );
 };
+
+export default DayView;
+
+

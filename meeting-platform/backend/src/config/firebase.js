@@ -4,7 +4,7 @@ import { logger } from '../utils/logger.js';
 let firebaseAdminInitialized = false;
 
 export const initFirebaseAdmin = () => {
-  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   let privateKey = process.env.FIREBASE_PRIVATE_KEY;
 
@@ -50,26 +50,9 @@ export const verifyFirebaseToken = async (token) => {
     return await admin.auth().verifyIdToken(token);
   }
 
-  // Fallback verification for development/preview when credentials are not yet entered
-  // Checks if token is a standard JWT structure or preview demo token
+  // Reject mock or demo tokens
   if (token.startsWith('demo-token-') || token.startsWith('mock-token-')) {
-    try {
-      const payloadString = Buffer.from(token.split('-')[2] || '', 'base64').toString('utf-8');
-      const payload = JSON.parse(payloadString);
-      return {
-        uid: payload.uid || 'demo-uid-12345',
-        name: payload.name || 'Demo User',
-        email: payload.email || 'user@example.com',
-        picture: payload.picture || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-      };
-    } catch (e) {
-      return {
-        uid: 'demo-uid-' + Date.now(),
-        name: 'Alex Johnson',
-        email: 'alex.johnson@example.com',
-        picture: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-      };
-    }
+    throw new Error('Invalid token. Genuine Firebase Google authentication required.');
   }
 
   // Attempt standard JWT decode without secret verification if Admin SDK not initialized

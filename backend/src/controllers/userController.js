@@ -14,6 +14,7 @@ export const getUserProfile = async (req, res, next) => {
     next(error);
   }
 };
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * @desc    Search registered users by name or email
@@ -22,44 +23,73 @@ export const getUserProfile = async (req, res, next) => {
  */
 export const searchUsers = async (req, res, next) => {
   try {
-    const query = (req.query.q || '').trim();
-    const currentUid = req.firebaseUid;
+    const rawQuery = (req.query.q || '').trim().slice(0, 80);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
+    const currentUid = req.firebaseUid || req.user?.firebaseUid;
+    const currentEmail = (req.user?.email || '').toLowerCase().trim();
     const { connected } = getDbStatus();
 
     if (connected) {
-      const filter = {
-        firebaseUid: { $ne: currentUid },
-      };
+      const conditions = [
+        {
+          $or: [
+            { 'preferences.privacy.searchVisibility': { $ne: 'private' } },
+            { 'preferences.privacy.searchVisibility': { $exists: false } },
+            { preferences: { $exists: false } },
+          ],
+        },
+      ];
 
-      if (query) {
-        filter.$or = [
-          { name: { $regex: query, $options: 'i' } },
-          { email: { $regex: query, $options: 'i' } },
-        ];
+      // Only exclude self if explicitly requested
+      if (req.query.excludeSelf === 'true') {
+        if (currentUid) conditions.push({ firebaseUid: { $ne: currentUid } });
+        if (currentEmail) conditions.push({ email: { $ne: currentEmail } });
       }
 
+      if (rawQuery) {
+        const safeRegex = new RegExp(escapeRegex(rawQuery), 'i');
+        conditions.push({
+          $or: [
+            { name: safeRegex },
+            { email: safeRegex },
+          ],
+        });
+      }
+
+      const filter = conditions.length === 1 ? conditions[0] : { $and: conditions };
+
       const users = await User.find(filter)
-        .select('firebaseUid name email profilePhoto status role')
-        .limit(15)
+        .select('firebaseUid name email profilePhoto status role createdAt lastLogin isOnline')
+        .sort({ lastLogin: -1, name: 1 })
+        .limit(limit)
         .lean();
 
-      return successResponse(res, 'Users retrieved', { users });
+      return successResponse(res, 'Registered users directory search', { users });
     }
 
     // In-memory fallback
     const allUsers = Array.from(inMemoryUsers.values()).filter(
-      (u) => u.firebaseUid !== currentUid
+      (u) =>
+        (req.query.excludeSelf !== 'true' ||
+          ((!currentUid || u.firebaseUid !== currentUid) &&
+           (!currentEmail || u.email?.toLowerCase().trim() !== currentEmail))) &&
+        u.preferences?.privacy?.searchVisibility !== 'private'
     );
 
-    const filtered = query
+    const lowerQuery = rawQuery.toLowerCase();
+    const filtered = rawQuery
       ? allUsers.filter(
           (u) =>
-            u.name.toLowerCase().includes(query.toLowerCase()) ||
-            u.email.toLowerCase().includes(query.toLowerCase())
+            (u.name && u.name.toLowerCase().includes(lowerQuery)) ||
+            (u.email && u.email.toLowerCase().includes(lowerQuery))
         )
       : allUsers;
 
-    return successResponse(res, 'Users retrieved', { users: filtered.slice(0, 15) });
+    filtered.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+    return successResponse(res, 'Registered users directory search', {
+      users: filtered.slice(0, limit),
+    });
   } catch (error) {
     next(error);
   }
@@ -226,6 +256,21 @@ export const updateCalendarSettings = async (req, res, next) => {
     }
 
     return errorResponse(res, 'User not found', 404);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Idempotently sync registered user directory from meetings and auth
+ * @route   POST /api/users/sync-directory
+ * @access  Private
+ */
+export const syncRegisteredDirectory = async (req, res, next) => {
+  try {
+    const { migrateAndSyncUsers } = await import('../utils/migrateUsers.js');
+    const stats = await migrateAndSyncUsers();
+    return successResponse(res, 'Registered user directory synchronized successfully', { stats });
   } catch (error) {
     next(error);
   }

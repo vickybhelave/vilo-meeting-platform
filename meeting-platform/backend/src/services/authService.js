@@ -3,70 +3,143 @@ import { verifyFirebaseToken } from '../config/firebase.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../utils/logger.js';
 
+/**
+ * Normalize and idempotently upsert user profile in MongoDB or in-memory fallback
+ */
+export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto }) => {
+  const normalizedUid = String(firebaseUid || '').trim();
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const displayName = String(name || '').trim() || (normalizedEmail ? normalizedEmail.split('@')[0] : 'User');
+  const photo = String(profilePhoto || '').trim();
+
+  if (!normalizedUid && !normalizedEmail) {
+    throw new Error('Valid User ID or Email is required for directory registration');
+  }
+
+  const { connected } = getDbStatus();
+
+  if (connected) {
+    // 1. Check if user exists by stable UID or normalized Email
+    const query = [];
+    if (normalizedUid) query.push({ firebaseUid: normalizedUid });
+    if (normalizedEmail) query.push({ email: normalizedEmail });
+
+    let user = null;
+    try {
+      user = await User.findOne({ $or: query });
+
+      if (user) {
+        if (normalizedUid && user.firebaseUid !== normalizedUid) {
+          user.firebaseUid = normalizedUid;
+        }
+        if (displayName && user.name !== displayName) {
+          user.name = displayName;
+        }
+        if (normalizedEmail && user.email !== normalizedEmail) {
+          user.email = normalizedEmail;
+        }
+        if (photo && user.profilePhoto !== photo) {
+          user.profilePhoto = photo;
+        }
+        user.isOnline = true;
+        user.status = 'active';
+        user.lastLogin = new Date();
+        if (!user.preferences) user.preferences = {};
+        if (!user.preferences.privacy) user.preferences.privacy = {};
+        if (!user.preferences.privacy.searchVisibility) {
+          user.preferences.privacy.searchVisibility = 'public';
+        }
+        await user.save();
+        logger.info(`Existing registered user updated in directory: ${user.email} (${user.firebaseUid})`);
+        return user.toObject ? user.toObject() : user;
+      }
+
+      // 2. Insert new registered profile
+      user = await User.create({
+        firebaseUid: normalizedUid || `gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        name: displayName,
+        email: normalizedEmail,
+        profilePhoto: photo,
+        role: 'user',
+        isOnline: true,
+        status: 'active',
+        createdAt: new Date(),
+        lastLogin: new Date(),
+        preferences: {
+          privacy: { searchVisibility: 'public' },
+        },
+      });
+      logger.info(`New registered user created in directory: ${user.email} (${user.firebaseUid})`);
+      return user.toObject ? user.toObject() : user;
+    } catch (dbErr) {
+      // In case of concurrent race condition or duplicate key (code 11000)
+      if (dbErr.code === 11000) {
+        logger.warn(`Duplicate key notice during user upsert: ${dbErr.message}. Merging existing record...`);
+        user = await User.findOne({ $or: query });
+        if (user) {
+          if (normalizedUid) user.firebaseUid = normalizedUid;
+          if (displayName) user.name = displayName;
+          if (photo) user.profilePhoto = photo;
+          user.isOnline = true;
+          user.lastLogin = new Date();
+          await user.save();
+          return user.toObject ? user.toObject() : user;
+        }
+      }
+      throw dbErr;
+    }
+  }
+
+  // In-memory fallback
+  let user = null;
+  for (const u of inMemoryUsers.values()) {
+    if ((normalizedUid && u.firebaseUid === normalizedUid) || (normalizedEmail && u.email?.toLowerCase() === normalizedEmail)) {
+      user = u;
+      break;
+    }
+  }
+
+  if (user) {
+    if (normalizedUid) user.firebaseUid = normalizedUid;
+    if (displayName) user.name = displayName;
+    if (photo) user.profilePhoto = photo;
+    user.isOnline = true;
+    user.lastLogin = new Date();
+  } else {
+    const memUid = normalizedUid || `mem_${Date.now()}`;
+    user = {
+      _id: 'mem_' + Date.now(),
+      firebaseUid: memUid,
+      name: displayName,
+      email: normalizedEmail,
+      profilePhoto: photo,
+      role: 'user',
+      isOnline: true,
+      status: 'active',
+      createdAt: new Date(),
+      lastLogin: new Date(),
+    };
+  }
+
+  inMemoryUsers.set(user.firebaseUid, user);
+  logger.info(`User synced to in-memory directory: ${user.email}`);
+  return user;
+};
+
 export const syncGoogleUser = async (idToken, clientProfile = {}) => {
   // 1. Verify token with Firebase Admin
   const decoded = await verifyFirebaseToken(idToken);
   const uid = decoded.uid;
-  const email = decoded.email || clientProfile.email || 'user@example.com';
-  const name = decoded.name || clientProfile.name || email.split('@')[0];
+  const email = (decoded.email || clientProfile.email || '').trim().toLowerCase();
+  const name = (decoded.name || clientProfile.name || (email ? email.split('@')[0] : 'Google User')).trim();
   const photo = decoded.picture || clientProfile.profilePhoto || clientProfile.photoURL || '';
 
-  const { connected } = getDbStatus();
-
-  let user = null;
-
-  if (connected) {
-    // 2. Find or create/update in MongoDB
-    user = await User.findOne({ firebaseUid: uid });
-
-    if (user) {
-      user.name = name || user.name;
-      user.profilePhoto = photo || user.profilePhoto;
-      user.isOnline = true;
-      user.lastLogin = new Date();
-      await user.save();
-      logger.info(`Existing MongoDB user updated: ${user.email} (${user.firebaseUid})`);
-    } else {
-      user = await User.create({
-        firebaseUid: uid,
-        name,
-        email,
-        profilePhoto: photo,
-        role: 'user',
-        isOnline: true,
-        status: 'active',
-        createdAt: new Date(),
-        lastLogin: new Date(),
-      });
-      logger.info(`New MongoDB user created: ${user.email} (${user.firebaseUid})`);
-    }
-    return user.toObject();
-  } else {
-    // In-memory fallback if MongoDB connection is pending or in preview environment
-    if (inMemoryUsers.has(uid)) {
-      user = inMemoryUsers.get(uid);
-      user.name = name || user.name;
-      user.profilePhoto = photo || user.profilePhoto;
-      user.isOnline = true;
-      user.lastLogin = new Date();
-    } else {
-      user = {
-        _id: 'mem_' + Date.now(),
-        firebaseUid: uid,
-        name,
-        email,
-        profilePhoto: photo,
-        role: 'user',
-        isOnline: true,
-        status: 'active',
-        createdAt: new Date(),
-        lastLogin: new Date(),
-      };
-    }
-    inMemoryUsers.set(uid, user);
-    logger.info(`User synced to in-memory store: ${user.email}`);
-    return user;
-  }
+  return await upsertTrustedUser({
+    firebaseUid: uid,
+    email,
+    name,
+    profilePhoto: photo,
+  });
 };
 
 export const getUserById = async (firebaseUid) => {

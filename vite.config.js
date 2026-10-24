@@ -4,7 +4,9 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 
 export default defineConfig(() => {
+  const rootDir = import.meta.dirname || process.cwd();
   return {
+    envDir: rootDir,
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

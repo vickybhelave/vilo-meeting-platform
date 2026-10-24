@@ -14,5 +14,6 @@ export const errorResponse = (res, message = 'An error occurred', statusCode = 5
     success: false,
     message,
     errors,
+    ...(errors && typeof errors === 'object' && errors.conflicts ? { conflicts: errors.conflicts, conflictsCount: errors.conflictsCount } : {}),
   });
 };

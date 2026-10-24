@@ -16,10 +16,16 @@ import {
   Mic,
   Video,
   Monitor,
+  Moon,
+  Clock,
+  Smartphone,
+  Mail,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
+import { useNotifications } from '../hooks/useNotifications.js';
 import UserAvatar from '../components/UserAvatar.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
+import ReminderSelector from '../components/ReminderSelector.jsx';
 import { formatDate } from '../utils/dateFormatter.js';
 
 export const SettingsPage = () => {
@@ -35,6 +41,8 @@ export const SettingsPage = () => {
   const [profilePhoto, setProfilePhoto] = useState(user?.profilePhoto || '');
   const [status, setStatus] = useState(user?.status || 'active');
 
+  const { requestPushPermission, pushPermissionStatus } = useNotifications();
+
   // 2. Notification Preferences State
   const [notifPrefs, setNotifPrefs] = useState({
     invitations: true,
@@ -43,6 +51,17 @@ export const SettingsPage = () => {
     participantJoined: true,
     waitingRoom: true,
     soundAlerts: true,
+    inApp: true,
+    browserPush: false,
+    email: true,
+    defaultReminderMinutes: 10,
+    defaultReminderUnit: 'minute',
+    defaultReminders: [{ minutesBefore: 10, unit: 'minute', value: 10 }],
+    quietHours: {
+      enabled: false,
+      start: '22:00',
+      end: '08:00',
+    },
     ...(user?.preferences?.notifications || {}),
   });
 
@@ -301,74 +320,284 @@ export const SettingsPage = () => {
               </div>
             )}
 
-            {/* 2. NOTIFICATIONS SECTION */}
+            {/* 2. NOTIFICATIONS & REMINDERS SECTION */}
             {activeTab === 'notifications' && (
               <div className="space-y-6 animate-fadeIn">
                 <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
                   <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Bell className="w-5 h-5 text-indigo-600" />
-                    <span>Notification Preferences</span>
+                    <span>Notifications & Automatic Reminders</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Configure when and how you receive alerts and invitation notifications
+                    Configure default calendar reminders, delivery channels, quiet hours, and alerts
                   </p>
                 </div>
 
+                {/* 1. DELIVERY CHANNELS */}
                 <div className="space-y-3">
-                  {[
-                    {
-                      key: 'invitations',
-                      title: 'Meeting Invitations',
-                      desc: 'Notify when another user invites you to a scheduled session',
-                    },
-                    {
-                      key: 'responses',
-                      title: 'Invitation Responses',
-                      desc: 'Notify when invitees accept or decline your meeting proposals',
-                    },
-                    {
-                      key: 'startingSoon',
-                      title: 'Meeting Starting Soon',
-                      desc: 'Receive alerts 15 minutes prior to scheduled session start times',
-                    },
-                    {
-                      key: 'waitingRoom',
-                      title: 'Waiting Room Requests',
-                      desc: 'Notify host when participants knock or enter the waiting queue',
-                    },
-                    {
-                      key: 'participantJoined',
-                      title: 'Participant Joined Alerts',
-                      desc: 'Notify host and co-hosts whenever attendees connect to live rooms',
-                    },
-                    {
-                      key: 'soundAlerts',
-                      title: 'In-App Sound Chimes',
-                      desc: 'Play subtle audio tones on chat messages, hand raises, and alerts',
-                    },
-                  ].map((item) => (
-                    <label
-                      key={item.key}
-                      className="flex items-start justify-between p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer"
-                    >
-                      <div className="pr-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-indigo-500" />
+                    <span>Delivery Channels</span>
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* In-App Notifications */}
+                    <label className="flex items-start justify-between p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer">
+                      <div className="pr-2">
                         <span className="text-xs font-bold text-slate-900 dark:text-white block">
-                          {item.title}
+                          In-App Notification Box
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
-                          {item.desc}
+                          Receive alerts inside the single notification box in the header
                         </span>
                       </div>
                       <input
                         type="checkbox"
-                        checked={Boolean(notifPrefs[item.key])}
+                        checked={notifPrefs.inApp !== false}
                         onChange={(e) =>
-                          setNotifPrefs({ ...notifPrefs, [item.key]: e.target.checked })
+                          setNotifPrefs({ ...notifPrefs, inApp: e.target.checked })
                         }
                         className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
                       />
                     </label>
-                  ))}
+
+                    {/* Browser Push Notifications */}
+                    <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition flex flex-col justify-between">
+                      <div className="flex items-start justify-between">
+                        <div className="pr-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                            Browser Push Notifications
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                            Desktop alerts even when the browser tab is closed
+                          </span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(notifPrefs.browserPush)}
+                          onChange={(e) =>
+                            setNotifPrefs({ ...notifPrefs, browserPush: e.target.checked })
+                          }
+                          className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
+                        />
+                      </div>
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          Status: <span className="capitalize text-slate-700 dark:text-slate-200">{pushPermissionStatus}</span>
+                        </span>
+                        {pushPermissionStatus !== 'granted' && pushPermissionStatus !== 'unsupported' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await requestPushPermission();
+                              if (res.success) {
+                                setNotifPrefs((p) => ({ ...p, browserPush: true }));
+                              }
+                            }}
+                            className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                          >
+                            Enable in Browser
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Email Reminders */}
+                    <label className="flex items-start justify-between p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer">
+                      <div className="pr-2">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                          Email Reminders
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                          Send email reminders prior to scheduled meetings & events
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={notifPrefs.email !== false}
+                        onChange={(e) =>
+                          setNotifPrefs({ ...notifPrefs, email: e.target.checked })
+                        }
+                        className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
+                      />
+                    </label>
+
+                    {/* Sound Alerts */}
+                    <label className="flex items-start justify-between p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer">
+                      <div className="pr-2">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                          Audio Sound Chimes
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                          Play subtle harmonic tones when new notifications arrive
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={notifPrefs.soundAlerts !== false}
+                        onChange={(e) =>
+                          setNotifPrefs({ ...notifPrefs, soundAlerts: e.target.checked })
+                        }
+                        className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* 2. DEFAULT CALENDAR REMINDERS */}
+                <div className="p-4 rounded-2xl bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-indigo-500" />
+                    <span>Automatic Default Reminders</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    These reminder times are automatically configured whenever you create meetings, goals, tasks, events, or focus time blocks.
+                  </p>
+
+                  <ReminderSelector
+                    label="Default Reminders"
+                    reminders={notifPrefs.defaultReminders || [{ minutesBefore: 10, unit: 'minute', value: 10 }]}
+                    onChange={(updatedList) =>
+                      setNotifPrefs({
+                        ...notifPrefs,
+                        defaultReminders: updatedList,
+                        defaultReminderMinutes: updatedList[0]?.minutesBefore ?? 10,
+                        defaultReminderUnit: updatedList[0]?.unit ?? 'minute',
+                      })
+                    }
+                  />
+                </div>
+
+                {/* 3. QUIET HOURS */}
+                <div className="p-4 rounded-2xl bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <Moon className="w-4 h-4 text-indigo-500" />
+                      <span>Quiet Hours</span>
+                    </h3>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(notifPrefs.quietHours?.enabled)}
+                        onChange={(e) =>
+                          setNotifPrefs({
+                            ...notifPrefs,
+                            quietHours: {
+                              ...notifPrefs.quietHours,
+                              enabled: e.target.checked,
+                            },
+                          })
+                        }
+                        className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500"
+                      />
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {notifPrefs.quietHours?.enabled ? 'Quiet Hours Active' : 'Disabled'}
+                      </span>
+                    </label>
+                  </div>
+
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    During quiet hours, routine reminder chimes and browser alerts are silenced so you are not disturbed.
+                  </p>
+
+                  {notifPrefs.quietHours?.enabled && (
+                    <div className="flex items-center gap-4 pt-1 animate-fadeIn">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          Start Time
+                        </label>
+                        <input
+                          type="time"
+                          value={notifPrefs.quietHours?.start || '22:00'}
+                          onChange={(e) =>
+                            setNotifPrefs({
+                              ...notifPrefs,
+                              quietHours: {
+                                ...notifPrefs.quietHours,
+                                start: e.target.value,
+                              },
+                            })
+                          }
+                          className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                      <span className="text-slate-400 text-xs mt-5">to</span>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                          End Time
+                        </label>
+                        <input
+                          type="time"
+                          value={notifPrefs.quietHours?.end || '08:00'}
+                          onChange={(e) =>
+                            setNotifPrefs({
+                              ...notifPrefs,
+                              quietHours: {
+                                ...notifPrefs.quietHours,
+                                end: e.target.value,
+                              },
+                            })
+                          }
+                          className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. ACTIVITY NOTIFICATIONS */}
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-indigo-500" />
+                    <span>Meeting & Collaboration Alerts</span>
+                  </h3>
+
+                  <div className="space-y-2.5">
+                    {[
+                      {
+                        key: 'invitations',
+                        title: 'Meeting Invitations',
+                        desc: 'Notify when another user invites you to a scheduled session',
+                      },
+                      {
+                        key: 'responses',
+                        title: 'Invitation Responses',
+                        desc: 'Notify when invitees accept or decline your meeting proposals',
+                      },
+                      {
+                        key: 'waitingRoom',
+                        title: 'Waiting Room Requests',
+                        desc: 'Notify host when participants knock or enter the waiting queue',
+                      },
+                      {
+                        key: 'participantJoined',
+                        title: 'Participant Joined Alerts',
+                        desc: 'Notify host whenever attendees connect to live rooms',
+                      },
+                    ].map((item) => (
+                      <label
+                        key={item.key}
+                        className="flex items-start justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer"
+                      >
+                        <div className="pr-4">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                            {item.title}
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                            {item.desc}
+                          </span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(notifPrefs[item.key])}
+                          onChange={(e) =>
+                            setNotifPrefs({ ...notifPrefs, [item.key]: e.target.checked })
+                          }
+                          className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
+                        />
+                      </label>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

@@ -6,6 +6,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import app from './app.js';
 import { connectDB } from './config/db.js';
 import { initFirebaseAdmin } from './config/firebase.js';
+import { validateEnvironment } from './config/env.js';
 import { initializeSockets } from './sockets/index.js';
 import { checkStartingSoonMeetings } from './services/notificationService.js';
 import { logger } from './utils/logger.js';
@@ -15,11 +16,24 @@ const PORT = process.env.PORT || 5000;
 const startServer = async () => {
   logger.info('Initializing Backend Server with WebRTC & Socket.IO...');
 
+  // Validate environment variables
+  validateEnvironment();
+
   // Initialize Firebase Admin SDK
   initFirebaseAdmin();
 
   // Connect to MongoDB
   await connectDB();
+
+  // Idempotently backfill & sync user directory
+  try {
+    const { migrateAndSyncUsers } = await import('./utils/migrateUsers.js');
+    migrateAndSyncUsers().catch((err) => {
+      logger.warn(`[User Migration] Startup sync note: ${err.message}`);
+    });
+  } catch (migErr) {
+    logger.warn(`[User Migration] Module load note: ${migErr.message}`);
+  }
 
   const server = http.createServer(app);
 

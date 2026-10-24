@@ -10,6 +10,12 @@ import {
   ChevronRight,
   Shield,
   Lock,
+  Repeat,
+  Target,
+  CheckSquare,
+  Moon,
+  MapPin,
+  Flag,
 } from 'lucide-react';
 import { formatTimeRange } from '../../utils/calendarLayout.js';
 import UserAvatar from '../UserAvatar.jsx';
@@ -79,10 +85,10 @@ export const AgendaView = ({
           <Calendar className="w-8 h-8" />
         </div>
         <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">
-          No scheduled meetings
+          No scheduled items
         </h3>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-sm text-center">
-          You don't have any meetings on your schedule. Click the "+ Create" button to schedule your first meeting.
+          You don't have any items on your schedule. Click the "+ Create" button to schedule meetings, goals, tasks, events, or focus time.
         </p>
       </div>
     );
@@ -101,51 +107,48 @@ export const AgendaView = ({
         });
 
         return (
-          <div key={group.date.toISOString()} className="space-y-3 max-w-4xl mx-auto">
-            {/* Date Header */}
-            <div className="flex items-center gap-3 sticky top-0 z-10 py-1.5 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-xs">
-              <div
-                className={`w-10 h-10 rounded-xl flex flex-col items-center justify-center font-bold text-xs shrink-0 ${
+          <div key={dayLabel} className="space-y-3">
+            {/* Date Group Header */}
+            <div className="flex items-center gap-3">
+              <span
+                className={`text-sm font-bold uppercase tracking-wider ${
                   dayToday
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : 'text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <span className="text-[9px] uppercase tracking-wider font-semibold opacity-80">
-                  {d.toLocaleDateString('en-US', { weekday: 'short' })}
+                {dayLabel}
+              </span>
+              {dayToday && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+                  Today
                 </span>
-                <span className="text-sm font-extrabold leading-none">{d.getDate()}</span>
-              </div>
-              <div>
-                <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                  {dayLabel}
-                  {dayToday && (
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300">
-                      Today
-                    </span>
-                  )}
-                </h4>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {group.events.length} {group.events.length === 1 ? 'event' : 'events'}
-                </p>
-              </div>
+              )}
+              <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
             </div>
 
-            {/* Event List */}
-            <div className="space-y-2.5 pl-3 sm:pl-13">
+            {/* Events for this day */}
+            <div className="grid grid-cols-1 gap-2.5">
               {group.events.map((event) => {
-                const isBusySlot = event.isBusyOnly || event.privacy === 'busy_only';
+                const eventType = event.eventType || 'meeting';
+                const isBusySlot = event.isBusyOnly || event.privacy === 'busy_only' || eventType === 'busy';
+                const isCancelled = event.status === 'cancelled';
+                const isCompleted = event.status === 'completed' || event.taskStatus === 'completed' || event.goalStatus === 'completed';
+                const isOngoing = event.status === 'ongoing' || event.status === 'active';
+
+                const isOnlineMeeting =
+                  !isBusySlot &&
+                  (eventType === 'meeting' || (eventType === 'event' && event.hasVideoMeeting) || eventType === 'booking') &&
+                  Boolean(event.meetingUrl || event.meetingId);
+
                 const timeString = formatTimeRange(
                   event.scheduledDate || event.startTime,
                   event.durationMinutes || 60
                 );
-                const isOngoing = event.status === 'ongoing' || event.status === 'active';
-                const isCancelled = event.status === 'cancelled';
-                const isCompleted = event.status === 'completed';
 
                 return (
                   <div
-                    key={event._id || event.id}
+                    key={event._id || event.id || event.meetingId || event.meetingCode}
                     onClick={() => onSelectEvent(event)}
                     className={`group relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-white dark:bg-slate-900 border transition-all cursor-pointer shadow-xs hover:shadow-md ${
                       isCancelled
@@ -172,6 +175,36 @@ export const AgendaView = ({
                           ({event.durationMinutes || 60}m)
                         </span>
 
+                        {/* Type Badges */}
+                        {eventType === 'goal' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300">
+                            <Target className="w-2.5 h-2.5" />
+                            Goal {event.progress !== undefined ? `(${event.progress}%)` : ''}
+                          </span>
+                        )}
+
+                        {eventType === 'task' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300">
+                            <CheckSquare className="w-2.5 h-2.5" />
+                            Task
+                            {event.priority ? ` • ${event.priority}` : ''}
+                          </span>
+                        )}
+
+                        {eventType === 'event' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300">
+                            <Calendar className="w-2.5 h-2.5" />
+                            Event
+                          </span>
+                        )}
+
+                        {eventType === 'focus' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-100 dark:bg-purple-950/80 text-purple-700 dark:text-purple-300">
+                            <Moon className="w-2.5 h-2.5" />
+                            Focus Time
+                          </span>
+                        )}
+
                         {isOngoing && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 animate-pulse">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
@@ -197,11 +230,27 @@ export const AgendaView = ({
                             Busy Slot
                           </span>
                         )}
+
+                        {(event.isRecurring || event.seriesId) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900/40">
+                            <Repeat className="w-2.5 h-2.5" />
+                            Recurring
+                          </span>
+                        )}
                       </div>
 
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                        {isBusySlot ? 'Busy (Private Event)' : event.title || 'Untitled Meeting'}
+                      <h3 className={`text-base font-bold text-slate-900 dark:text-white truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors ${
+                        event.taskStatus === 'completed' ? 'line-through text-slate-400 dark:text-slate-500' : ''
+                      }`}>
+                        {isBusySlot ? 'Busy (Private Event)' : event.title || 'Untitled'}
                       </h3>
+
+                      {!isBusySlot && event.location && (
+                        <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1 mt-0.5">
+                          <MapPin className="w-3 h-3" />
+                          <span>{event.location}</span>
+                        </p>
+                      )}
 
                       {!isBusySlot && event.description && (
                         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
@@ -228,15 +277,15 @@ export const AgendaView = ({
                       )}
                     </div>
 
-                    {/* Actions */}
+                    {/* Actions: JOIN ONLY SHOWN FOR ONLINE MEETINGS */}
                     {!isBusySlot && (
                       <div className="flex items-center gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800 shrink-0">
-                        {(event.meetingId || event.meetingCode) && (
+                        {isOnlineMeeting && (event.meetingId || event.meetingCode) && (
                           <button
                             type="button"
                             onClick={(e) => handleCopyLink(e, event)}
                             title="Copy Meeting Link"
-                            className="p-2 rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                            className="p-2 rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
                           >
                             {copiedId === (event._id || event.id) ? (
                               <Check className="w-4 h-4 text-emerald-500" />
@@ -246,11 +295,11 @@ export const AgendaView = ({
                           </button>
                         )}
 
-                        {(event.meetingId || event.meetingCode) && !isCancelled && (
+                        {isOnlineMeeting && (event.meetingId || event.meetingCode) && !isCancelled && (
                           <button
                             type="button"
                             onClick={(e) => handleJoin(e, event)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-xs text-white bg-blue-600 hover:bg-blue-700 active:scale-95 shadow-xs transition"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-xs text-white bg-blue-600 hover:bg-blue-700 active:scale-95 shadow-xs transition cursor-pointer"
                           >
                             <Video className="w-3.5 h-3.5" />
                             Join

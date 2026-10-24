@@ -10,6 +10,12 @@ import {
   sendMeetingUpdateEmail,
   getMeetingEmailLogs,
 } from './emailService.js';
+import {
+  generateRecurrenceOccurrences,
+  normalizeRecurrenceRule,
+  formatRecurrenceSummary,
+  checkOccurrencesConflicts,
+} from '../utils/recurrenceUtils.js';
 
 let liveMeetingChecker = null;
 
@@ -123,17 +129,29 @@ export const scheduleMeetingRecord = async (
     meetingProvider = 'builtin',
     externalMeetingUrl = '',
     sendReminders = true,
+    reminderMinutesBefore = 10,
+    reminders = null,
     settings = {},
     invitees = [],
     privacy = 'default',
     eventType = 'meeting',
-    color = '#0284c7',
+    color = null,
+    recurrence = null,
+    recurrenceRule = null,
+    skipConflicts = false,
+    // Type-specific attributes
+    goalStatus = 'not_started',
+    progress = 0,
+    goalCategory = '',
+    taskStatus = 'pending',
+    priority = 'medium',
+    dueDate = null,
+    location = '',
+    hasVideoMeeting = false,
+    availabilityStatus = 'busy',
+    isPrivate = true,
   }
 ) => {
-  const meetingId = generateMeetingId();
-  const meetingCode = generateMeetingCode();
-  const meetingUrl = `/meet/${meetingId}`;
-
   // Parse start and end time
   const start = startTime ? new Date(startTime) : new Date(scheduledDate || Date.now());
   if (isNaN(start.getTime())) {
@@ -150,16 +168,79 @@ export const scheduleMeetingRecord = async (
     throw error;
   }
 
+  const durMins = Number(durationMinutes) || Math.max(15, endTime ? Math.round((new Date(endTime) - start) / 60000) : 45);
   let end = endTime ? new Date(endTime) : null;
   if (!end || isNaN(end.getTime())) {
-    const durMs = (durationMinutes || 45) * 60 * 1000;
-    end = new Date(start.getTime() + durMs);
+    end = new Date(start.getTime() + durMins * 60000);
   }
 
   if (end <= start) {
     const error = new Error('Meeting end time must be after start time.');
     error.statusCode = 400;
     throw error;
+  }
+
+  // Check recurrence specification
+  const effectiveRecurrence = recurrence || recurrenceRule;
+  const normalizedRule = normalizeRecurrenceRule(effectiveRecurrence, start);
+  const isRecurring = normalizedRule.pattern !== 'none';
+
+  // Generate occurrences
+  const rawOccurrences = generateRecurrenceOccurrences({
+    startDate: start,
+    startTime: start,
+    endTime: end,
+    durationMinutes: durMins,
+    recurrence: normalizedRule,
+  });
+
+  // Verify all generated occurrences are in the future
+  for (const occ of rawOccurrences) {
+    if (occ.start.getTime() < now - 60000) {
+      const error = new Error('You cannot schedule a meeting in the past. Please select a future date and time.');
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  const { connected } = getDbStatus();
+
+  // Conflict checking against existing meetings for host
+  let existingMeetings = [];
+  if (connected) {
+    existingMeetings = await Meeting.find({
+      $or: [{ hostId: host.firebaseUid }, { 'participants.userId': host.firebaseUid }],
+      status: { $ne: 'cancelled' },
+    }).lean();
+  } else {
+    existingMeetings = inMemoryMeetings.filter(
+      (m) =>
+        (m.hostId === host.firebaseUid || m.participants?.some((p) => p.userId === host.firebaseUid)) &&
+        m.status !== 'cancelled'
+    );
+  }
+
+  const conflictCheck = checkOccurrencesConflicts(rawOccurrences, existingMeetings);
+
+  let finalOccurrences = rawOccurrences;
+  if (conflictCheck.hasConflicts) {
+    if (!skipConflicts) {
+      const conflictDates = conflictCheck.conflicts.map((c) => `${c.date} (${c.time})`).join(', ');
+      const error = new Error(`Scheduling conflict detected on: ${conflictDates}. Please review and adjust.`);
+      error.statusCode = 409;
+      error.conflicts = conflictCheck.conflicts;
+      error.conflictsCount = conflictCheck.conflictsCount;
+      throw error;
+    } else {
+      const conflictingIdxSet = new Set(conflictCheck.conflicts.map((c) => c.occurrenceIndex));
+      finalOccurrences = rawOccurrences.filter((occ) => !conflictingIdxSet.has(occ.occurrenceIndex));
+      if (finalOccurrences.length === 0) {
+        const error = new Error('All occurrences conflict with existing bookings. Please select different times.');
+        error.statusCode = 409;
+        error.conflicts = conflictCheck.conflicts;
+        throw error;
+      }
+    }
   }
 
   // Build initial participants list (host + invited participants)
@@ -175,12 +256,18 @@ export const scheduleMeetingRecord = async (
     },
   ];
 
+  const seenEmails = new Set([(host.email || '').toLowerCase().trim()]);
+  const seenUids = new Set([(host.firebaseUid || host.userId || '').trim()].filter(Boolean));
+
   if (Array.isArray(invitees)) {
     invitees.forEach((inv) => {
       const email = (typeof inv === 'string' ? inv : inv.email)?.trim().toLowerCase();
-      const name = typeof inv === 'object' && inv.name ? inv.name : email.split('@')[0];
-      const uid = typeof inv === 'object' && inv.firebaseUid ? inv.firebaseUid : '';
-      if (email && email !== host.email.toLowerCase()) {
+      const name = typeof inv === 'object' && inv.name ? inv.name : (email ? email.split('@')[0] : 'Guest');
+      const uid = typeof inv === 'object' && (inv.firebaseUid || inv.userId) ? (inv.firebaseUid || inv.userId) : '';
+
+      if (email && !seenEmails.has(email) && (!uid || !seenUids.has(uid))) {
+        seenEmails.add(email);
+        if (uid) seenUids.add(uid);
         initialParticipants.push({
           userId: uid,
           email,
@@ -196,77 +283,188 @@ export const scheduleMeetingRecord = async (
     });
   }
 
-  const meetingData = {
-    meetingId,
-    meetingCode,
-    meetingUrl,
-    title: title?.trim() || 'Scheduled Meeting',
-    description: description?.trim() || '',
-    host: {
-      userId: host.firebaseUid,
-      name: host.name,
-      email: host.email,
-      photo: host.profilePhoto || '',
-    },
-    hostId: host.firebaseUid,
-    hostName: host.name,
-    hostEmail: host.email,
-    timeZone: timeZone || 'UTC',
-    meetingProvider: meetingProvider || 'builtin',
-    externalMeetingUrl: externalMeetingUrl?.trim() || '',
-    sendReminders: sendReminders !== false,
-    reminderMinutesBefore: 15,
-    reminderSent: false,
-    scheduledDate: start,
-    startTime: start,
-    endTime: end,
-    startDateTime: start,
-    endDateTime: end,
-    durationMinutes: Number(durationMinutes) || Math.max(15, Math.round((end - start) / 60000)),
-    passcode: passcode?.trim() || '',
-    status: 'upcoming',
-    privacy: privacy || 'default',
-    eventType: eventType || 'meeting',
-    color: color || '#0284c7',
-    settings: {
-      waitingRoom: Boolean(settings.waitingRoom),
-      participantScreenShare: settings.participantScreenShare !== false,
-      chatEnabled: settings.chatEnabled !== false,
-      muteOnEntry: Boolean(settings.muteOnEntry),
-    },
-    participants: initialParticipants,
-    createdAt: new Date(),
+  const seriesId = isRecurring
+    ? `series_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`
+    : null;
+
+  const isOnlineMeeting = eventType === 'meeting' || (eventType === 'event' && Boolean(hasVideoMeeting));
+  const rootMeetingId = generateMeetingId();
+  const rootMeetingCode = generateMeetingCode();
+  const rootMeetingUrl = isOnlineMeeting ? `/meet/${rootMeetingId}` : '';
+
+  const defaultTypeColors = {
+    meeting: '#0284c7',
+    goal: '#10b981',
+    task: '#6366f1',
+    event: '#f59e0b',
+    focus: '#8b5cf6',
+    booking: '#0284c7',
   };
+  const effectiveColor = color || defaultTypeColors[eventType] || '#0284c7';
 
-  const { connected } = getDbStatus();
-  let createdMeeting = null;
-
-  if (connected) {
-    createdMeeting = (await Meeting.create(meetingData)).toObject();
-  } else {
-    createdMeeting = {
-      _id: 'm_' + Date.now(),
-      ...meetingData,
-    };
-    inMemoryMeetings.push(createdMeeting);
+  // Compute multi-reminder configuration
+  const effectiveSendReminders = sendReminders !== false;
+  let effectiveReminders = [];
+  if (Array.isArray(reminders) && reminders.length > 0) {
+    effectiveReminders = reminders.map((r) => ({
+      minutesBefore: Number(r.minutesBefore ?? r.value ?? 10),
+      unit: r.unit || 'minute',
+      value: Number(r.value ?? r.minutesBefore ?? 10),
+      sent: false,
+      sentAt: null,
+    }));
+  } else if (effectiveSendReminders) {
+    const mins = Number(reminderMinutesBefore) || 10;
+    effectiveReminders = [{ minutesBefore: mins, unit: 'minute', value: mins, sent: false, sentAt: null }];
   }
 
-  // Create invitations in DB & emit notifications
+  const createdDocs = [];
+
+  for (let i = 0; i < finalOccurrences.length; i++) {
+    const occ = finalOccurrences[i];
+    const occStart = occ.start;
+    const occEnd = occ.end;
+
+    // First occurrence keeps root meetingId/code; subsequent occurrences receive their own unique IDs while linking to series
+    const occMeetingId = i === 0 ? rootMeetingId : generateMeetingId();
+    const occMeetingCode = i === 0 ? rootMeetingCode : generateMeetingCode();
+    const occMeetingUrl = isOnlineMeeting ? `/meet/${occMeetingId}` : '';
+
+    const docData = {
+      meetingId: occMeetingId,
+      meetingCode: occMeetingCode,
+      meetingUrl: occMeetingUrl,
+      title: title?.trim() || (eventType === 'goal' ? 'Personal Goal' : eventType === 'task' ? 'New Task' : 'Scheduled Item'),
+      description: description?.trim() || '',
+      host: {
+        userId: host.firebaseUid,
+        name: host.name,
+        email: host.email,
+        photo: host.profilePhoto || '',
+      },
+      hostId: host.firebaseUid,
+      hostName: host.name,
+      hostEmail: host.email,
+      timeZone: timeZone || 'UTC',
+      meetingProvider: isOnlineMeeting ? (meetingProvider || 'builtin') : 'none',
+      externalMeetingUrl: isOnlineMeeting ? (externalMeetingUrl?.trim() || '') : '',
+      sendReminders: effectiveSendReminders,
+      reminderMinutesBefore: effectiveReminders[0]?.minutesBefore || 10,
+      reminders: effectiveReminders,
+      reminderSent: false,
+      scheduledDate: occStart,
+      startTime: occStart,
+      endTime: occEnd,
+      startDateTime: occStart,
+      endDateTime: occEnd,
+      durationMinutes: durMins,
+      passcode: passcode?.trim() || '',
+      status: 'upcoming',
+      privacy: eventType === 'focus' ? 'busy_only' : (privacy || 'default'),
+      eventType: eventType || 'meeting',
+      // Goal
+      goalStatus: goalStatus || 'not_started',
+      progress: typeof progress === 'number' ? progress : 0,
+      goalCategory: goalCategory?.trim() || '',
+      // Task
+      taskStatus: taskStatus || 'pending',
+      priority: priority || 'medium',
+      dueDate: dueDate ? new Date(dueDate) : occEnd,
+      completedAt: taskStatus === 'completed' ? new Date() : null,
+      // Event
+      location: location?.trim() || '',
+      hasVideoMeeting: Boolean(hasVideoMeeting),
+      // Focus
+      availabilityStatus: eventType === 'focus' ? (availabilityStatus || 'busy') : (availabilityStatus || 'busy'),
+      isPrivate: eventType === 'focus' ? (isPrivate !== false) : false,
+      color: effectiveColor,
+      isRecurring,
+      seriesId,
+      seriesMeetingId: rootMeetingId,
+      seriesMeetingCode: rootMeetingCode,
+      recurrenceRule: isRecurring ? normalizedRule : { pattern: 'none' },
+      occurrenceIndex: i,
+      totalOccurrences: finalOccurrences.length,
+      isException: false,
+      settings: {
+        waitingRoom: Boolean(settings.waitingRoom),
+        participantScreenShare: settings.participantScreenShare !== false,
+        chatEnabled: settings.chatEnabled !== false,
+        muteOnEntry: Boolean(settings.muteOnEntry),
+      },
+      participants: initialParticipants,
+      createdAt: new Date(),
+    };
+
+    if (connected) {
+      const created = (await Meeting.create(docData)).toObject();
+      createdDocs.push(created);
+    } else {
+      const memDoc = {
+        _id: 'm_' + Date.now() + '_' + i,
+        ...docData,
+      };
+      inMemoryMeetings.push(memDoc);
+      createdDocs.push(memDoc);
+    }
+  }
+
+  const primaryMeeting = createdDocs[0];
+
+  // Send single invitation batch for the series (only for online meetings with invitees)
   let emailDeliveryStats = { total: 0, sent: 0, failed: 0, details: [] };
-  if (Array.isArray(invitees) && invitees.length > 0) {
-    await createInvitations(createdMeeting, invitees, host);
-    // Send Real Invitation Emails via Nodemailer
+  if (isOnlineMeeting && Array.isArray(invitees) && invitees.length > 0) {
+    await createInvitations(primaryMeeting, invitees, host);
     try {
-      emailDeliveryStats = await sendMeetingInvitationsEmail(createdMeeting, invitees, host);
+      emailDeliveryStats = await sendMeetingInvitationsEmail(primaryMeeting, invitees, host);
     } catch (err) {
       console.error('[MeetingService] Email delivery error:', err);
     }
   }
 
-  emitCalendarUpdate({ type: 'created', meetingId: createdMeeting.meetingId, meeting: createdMeeting });
+  // Dispatch in-app meeting invitation notifications to invitees
+  if (Array.isArray(invitees) && invitees.length > 0) {
+    const inviteTimeStr = primaryMeeting.startTime
+      ? new Date(primaryMeeting.startTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })
+      : '';
+    for (const p of initialParticipants) {
+      if (p.userId && p.userId !== host.firebaseUid) {
+        createNotification({
+          userId: p.userId,
+          userEmail: p.email,
+          type: 'meeting_invitation',
+          title: 'Meeting Invitation',
+          message: `“${host.name} invited you to join ‘${primaryMeeting.title}’.”`,
+          itemType: primaryMeeting.eventType || 'meeting',
+          itemId: primaryMeeting.meetingId,
+          itemDate: primaryMeeting.startTime,
+          itemTimeStr: inviteTimeStr,
+          meetingId: primaryMeeting.meetingId,
+          meetingTitle: primaryMeeting.title,
+          actor: {
+            userId: host.firebaseUid,
+            name: host.name,
+            email: host.email,
+            photo: host.profilePhoto || '',
+          },
+        }).catch((err) => console.warn('[MeetingService] Invitation notification notice:', err.message));
+      }
+    }
+  }
+
+  emitCalendarUpdate({
+    type: 'created',
+    meetingId: primaryMeeting.meetingId,
+    meeting: primaryMeeting,
+    seriesId,
+    occurrencesCount: createdDocs.length,
+  });
 
   return {
-    ...createdMeeting,
+    ...primaryMeeting,
+    seriesId,
+    occurrencesCount: createdDocs.length,
+    occurrences: createdDocs,
     emailDelivery: emailDeliveryStats,
   };
 };
@@ -563,6 +761,10 @@ export const getMeetingByIdOrCode = async (identifier) => {
       { meetingId: raw },
       { meetingCode: raw.toLowerCase() },
       { meetingCode: normalized },
+      { seriesMeetingCode: raw.toLowerCase() },
+      { seriesMeetingCode: normalized },
+      { seriesMeetingId: raw },
+      { seriesId: raw },
     ];
 
     if (mongoose.Types.ObjectId.isValid(raw)) {
@@ -593,6 +795,10 @@ export const getMeetingByIdOrCode = async (identifier) => {
       m.meetingId === raw ||
       m.meetingCode?.toLowerCase() === raw.toLowerCase() ||
       m.meetingCode?.replace(/[\s-]/g, '') === normalized ||
+      m.seriesMeetingCode?.toLowerCase() === raw.toLowerCase() ||
+      m.seriesMeetingCode?.replace(/[\s-]/g, '') === normalized ||
+      m.seriesMeetingId === raw ||
+      m.seriesId === raw ||
       m._id === raw
   );
   if (inMem) {
@@ -655,8 +861,9 @@ export const getMeetingByIdOrCode = async (identifier) => {
 
 /**
  * Update Meeting Settings (ONLY HOST)
+ * Supports scope: 'this' | 'following' | 'all'
  */
-export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayload) => {
+export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayload, options = {}) => {
   const { connected } = getDbStatus();
   const meeting = await getMeetingByIdOrCode(meetingIdOrCode);
 
@@ -672,15 +879,102 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
     throw error;
   }
 
-  const { title, description, scheduledDate, startTime, endTime, durationMinutes, passcode, settings, status } = updatePayload;
+  const scope = options.scope || updatePayload.scope || 'this';
+  const {
+    title,
+    description,
+    scheduledDate,
+    startTime,
+    endTime,
+    durationMinutes,
+    passcode,
+    settings,
+    status,
+    color,
+    eventType,
+    goalStatus,
+    progress,
+    goalCategory,
+    taskStatus,
+    priority,
+    dueDate,
+    location,
+    hasVideoMeeting,
+    availabilityStatus,
+    isPrivate,
+    reminders,
+    reminderMinutesBefore,
+  } = updatePayload;
 
   const updates = {};
   if (title) updates.title = title.trim();
   if (status) updates.status = status;
+  if (color) updates.color = color;
   if (description !== undefined) updates.description = description.trim();
   if (scheduledDate) updates.scheduledDate = new Date(scheduledDate);
   if (startTime) updates.startTime = new Date(startTime);
   if (endTime) updates.endTime = new Date(endTime);
+
+  // Reminders configuration
+  if (Array.isArray(reminders)) {
+    updates.reminders = reminders.map((r) => ({
+      minutesBefore: Number(r.minutesBefore) || 0,
+      unit: r.unit || 'minute',
+      value: Number(r.value) || Number(r.minutesBefore) || 0,
+      sent: false,
+      sentAt: null,
+    }));
+    if (updates.reminders.length > 0) {
+      updates.reminderMinutesBefore = updates.reminders[0].minutesBefore;
+    }
+    updates.reminderSent = false;
+  } else if (reminderMinutesBefore !== undefined) {
+    updates.reminderMinutesBefore = Number(reminderMinutesBefore);
+    updates.reminders = [
+      {
+        minutesBefore: Number(reminderMinutesBefore),
+        unit: 'minute',
+        value: Number(reminderMinutesBefore),
+        sent: false,
+        sentAt: null,
+      },
+    ];
+    updates.reminderSent = false;
+  }
+
+  // If time changed and reminders weren't explicitly provided, reset existing reminders so they fire at new time
+  if (updates.startTime || updates.scheduledDate || updates.dueDate) {
+    updates.reminderSent = false;
+    if (!updates.reminders && Array.isArray(meeting.reminders) && meeting.reminders.length > 0) {
+      updates.reminders = meeting.reminders.map((r) => ({
+        minutesBefore: r.minutesBefore,
+        unit: r.unit || 'minute',
+        value: r.value !== undefined ? r.value : r.minutesBefore,
+        sent: false,
+        sentAt: null,
+      }));
+    }
+  }
+
+  // Type-specific updates
+  if (eventType !== undefined) updates.eventType = eventType;
+  if (goalStatus !== undefined) updates.goalStatus = goalStatus;
+  if (progress !== undefined) updates.progress = Number(progress);
+  if (goalCategory !== undefined) updates.goalCategory = goalCategory?.trim();
+  if (taskStatus !== undefined) {
+    updates.taskStatus = taskStatus;
+    if (taskStatus === 'completed') {
+      updates.completedAt = new Date();
+    } else {
+      updates.completedAt = null;
+    }
+  }
+  if (priority !== undefined) updates.priority = priority;
+  if (dueDate !== undefined) updates.dueDate = dueDate ? new Date(dueDate) : null;
+  if (location !== undefined) updates.location = location?.trim();
+  if (hasVideoMeeting !== undefined) updates.hasVideoMeeting = Boolean(hasVideoMeeting);
+  if (availabilityStatus !== undefined) updates.availabilityStatus = availabilityStatus;
+  if (isPrivate !== undefined) updates.isPrivate = Boolean(isPrivate);
 
   // Requirement: When editing an old meeting, require its new start time to be in the future
   const newStart = updates.startTime || updates.scheduledDate;
@@ -713,30 +1007,110 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
     };
   }
 
+  const meetingStartTime = new Date(meeting.startTime || meeting.scheduledDate);
+  const isRecurring = Boolean(meeting.isRecurring || meeting.seriesId);
+
+  // Handle scope for recurring meetings
+  if (isRecurring && meeting.seriesId && scope !== 'this') {
+    const timeShiftMs = (updates.startTime || updates.scheduledDate)
+      ? new Date(updates.startTime || updates.scheduledDate).getTime() - meetingStartTime.getTime()
+      : 0;
+
+    const baseFilter = { seriesId: meeting.seriesId };
+    if (scope === 'following') {
+      baseFilter.startTime = { $gte: meetingStartTime };
+    } else if (scope === 'all') {
+      baseFilter.startTime = { $gte: new Date(Date.now() - 60000) }; // all future occurrences, preserving history
+    }
+
+    if (connected) {
+      const seriesDocs = await Meeting.find(baseFilter);
+      for (const doc of seriesDocs) {
+        const docUpdates = { ...updates };
+        if (timeShiftMs !== 0) {
+          const shiftedStart = new Date(new Date(doc.startTime).getTime() + timeShiftMs);
+          const dur = docUpdates.durationMinutes || doc.durationMinutes || 45;
+          docUpdates.startTime = shiftedStart;
+          docUpdates.scheduledDate = shiftedStart;
+          docUpdates.endTime = new Date(shiftedStart.getTime() + dur * 60000);
+          docUpdates.startDateTime = shiftedStart;
+          docUpdates.endDateTime = docUpdates.endTime;
+        } else if (updates.durationMinutes) {
+          docUpdates.endTime = new Date(new Date(doc.startTime).getTime() + Number(updates.durationMinutes) * 60000);
+          docUpdates.endDateTime = docUpdates.endTime;
+        }
+        await Meeting.findByIdAndUpdate(doc._id, { $set: docUpdates });
+      }
+    } else {
+      inMemoryMeetings.forEach((m) => {
+        if (m.seriesId === meeting.seriesId) {
+          const mStart = new Date(m.startTime || m.scheduledDate);
+          const matches =
+            scope === 'following'
+              ? mStart.getTime() >= meetingStartTime.getTime()
+              : mStart.getTime() >= Date.now() - 60000;
+          if (matches) {
+            const docUpdates = { ...updates };
+            if (timeShiftMs !== 0) {
+              const shiftedStart = new Date(mStart.getTime() + timeShiftMs);
+              const dur = docUpdates.durationMinutes || m.durationMinutes || 45;
+              docUpdates.startTime = shiftedStart;
+              docUpdates.scheduledDate = shiftedStart;
+              docUpdates.endTime = new Date(shiftedStart.getTime() + dur * 60000);
+              docUpdates.startDateTime = shiftedStart;
+              docUpdates.endDateTime = docUpdates.endTime;
+            } else if (updates.durationMinutes) {
+              docUpdates.endTime = new Date(mStart.getTime() + Number(updates.durationMinutes) * 60000);
+              docUpdates.endDateTime = docUpdates.endTime;
+            }
+            Object.assign(m, docUpdates);
+          }
+        }
+      });
+    }
+
+    emitCalendarUpdate({ type: 'updated', meetingId: meeting.meetingId, seriesId: meeting.seriesId, scope });
+    return { ...meeting, ...updates };
+  }
+
+  // Single event edit (scope === 'this')
+  if (isRecurring) {
+    updates.isException = true;
+  }
+
   if (connected) {
     const updated = await Meeting.findByIdAndUpdate(meeting._id, { $set: updates }, { new: true }).lean();
     if (updates.scheduledDate || updates.startTime || updates.externalMeetingUrl) {
-      // Notify participants of rescheduled meeting
+      const targetDate = updates.scheduledDate || updates.startTime || meeting.startTime;
+      const isEventType = (updates.eventType || meeting.eventType) === 'event';
+      const notifType = isEventType ? 'event_updated' : 'meeting_updated';
+      const notifTitle = isEventType ? 'Event Updated' : 'Meeting Updated';
+      const notifMessage = isEventType
+        ? `'${meeting.title}' schedule has been updated.`
+        : `'${meeting.title}' has been rescheduled.`;
+
       meeting.participants?.forEach((p) => {
         if (p.userId !== hostUid) {
           createNotification({
             userId: p.userId,
             userEmail: p.email,
-            type: 'meeting_rescheduled',
-            title: 'Meeting Rescheduled',
-            message: `"${meeting.title}" has been rescheduled to ${new Date(updates.scheduledDate || updates.startTime).toLocaleString()}.`,
+            type: notifType,
+            title: notifTitle,
+            message: notifMessage,
+            itemType: isEventType ? 'event' : 'meeting',
+            itemId: meeting.meetingId,
+            itemDate: targetDate,
             meetingId: meeting.meetingId,
             meetingTitle: meeting.title,
             actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
           });
         }
       });
-      // Send real update emails
       sendMeetingUpdateEmail(updated, { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
         console.error('[MeetingService] Update email failed:', err.message)
       );
     }
-    emitCalendarUpdate({ type: 'updated', meetingId: updated.meetingId, meeting: updated });
+    emitCalendarUpdate({ type: 'updated', meetingId: updated.meetingId, meeting: updated, scope: 'this' });
     return updated;
   }
 
@@ -749,26 +1123,36 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
       ...updates,
     };
     if (updates.scheduledDate || updates.startTime || updates.externalMeetingUrl) {
+      const targetDate = updates.scheduledDate || updates.startTime || meeting.startTime;
+      const isEventType = (updates.eventType || meeting.eventType) === 'event';
+      const notifType = isEventType ? 'event_updated' : 'meeting_updated';
+      const notifTitle = isEventType ? 'Event Updated' : 'Meeting Updated';
+      const notifMessage = isEventType
+        ? `'${meeting.title}' schedule has been updated.`
+        : `'${meeting.title}' has been rescheduled.`;
+
       meeting.participants?.forEach((p) => {
         if (p.userId !== hostUid) {
           createNotification({
             userId: p.userId,
             userEmail: p.email,
-            type: 'meeting_rescheduled',
-            title: 'Meeting Rescheduled',
-            message: `"${meeting.title}" has been rescheduled to ${new Date(updates.scheduledDate || updates.startTime).toLocaleString()}.`,
+            type: notifType,
+            title: notifTitle,
+            message: notifMessage,
+            itemType: isEventType ? 'event' : 'meeting',
+            itemId: meeting.meetingId,
+            itemDate: targetDate,
             meetingId: meeting.meetingId,
             meetingTitle: meeting.title,
             actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
           });
         }
       });
-      // Send real update emails
       sendMeetingUpdateEmail(inMemoryMeetings[memIdx], { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
         console.error('[MeetingService] Update email failed:', err.message)
       );
     }
-    emitCalendarUpdate({ type: 'updated', meetingId: inMemoryMeetings[memIdx].meetingId, meeting: inMemoryMeetings[memIdx] });
+    emitCalendarUpdate({ type: 'updated', meetingId: inMemoryMeetings[memIdx].meetingId, meeting: inMemoryMeetings[memIdx], scope: 'this' });
     return inMemoryMeetings[memIdx];
   }
 
@@ -813,8 +1197,9 @@ export const reopenMeetingRecord = async (meetingIdOrCode, callerUid) => {
 
 /**
  * Cancel Meeting (ONLY HOST)
+ * Supports scope: 'this' | 'following' | 'all'
  */
-export const cancelMeetingRecord = async (meetingIdOrCode, hostUid) => {
+export const cancelMeetingRecord = async (meetingIdOrCode, hostUid, { scope = 'this' } = {}) => {
   const { connected } = getDbStatus();
   const meeting = await getMeetingByIdOrCode(meetingIdOrCode);
 
@@ -830,8 +1215,10 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid) => {
     throw error;
   }
 
-  // Notify participants of cancellation
-  const notifyCancelled = () => {
+  const meetingStartTime = new Date(meeting.startTime || meeting.scheduledDate);
+  const isRecurring = Boolean(meeting.isRecurring || meeting.seriesId);
+
+  const notifyCancelled = (cancelledCount = 1) => {
     meeting.participants?.forEach((p) => {
       if (p.userId !== hostUid) {
         createNotification({
@@ -839,28 +1226,64 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid) => {
           userEmail: p.email,
           type: 'meeting_cancelled',
           title: 'Meeting Cancelled',
-          message: `The meeting "${meeting.title}" has been cancelled by the host.`,
+          message: `'${meeting.title}' has been cancelled by the host.`,
           meetingId: meeting.meetingId,
           meetingTitle: meeting.title,
+          itemType: meeting.eventType || 'meeting',
+          itemId: meeting.meetingId,
+          itemDate: meetingStartTime,
           actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
         });
       }
     });
 
-    // Send real cancellation emails
     sendMeetingCancellationEmail(meeting, { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
       console.error('[MeetingService] Cancellation email failed:', err.message)
     );
-    emitCalendarUpdate({ type: 'cancelled', meetingId: meeting.meetingId, meetingIdOrCode });
+    emitCalendarUpdate({ type: 'cancelled', meetingId: meeting.meetingId, meetingIdOrCode, seriesId: meeting.seriesId, scope });
   };
 
+  // Scope handling for recurring meeting series
+  if (isRecurring && meeting.seriesId && scope !== 'this') {
+    const filter = { seriesId: meeting.seriesId };
+    if (scope === 'following') {
+      filter.startTime = { $gte: meetingStartTime };
+    } else if (scope === 'all') {
+      filter.startTime = { $gte: new Date(Date.now() - 60000) }; // cancel upcoming occurrences only, preserving history
+    }
+
+    if (connected) {
+      const res = await Meeting.updateMany(filter, { $set: { status: 'cancelled' } });
+      notifyCancelled(res.modifiedCount || 1);
+      return { ...meeting, status: 'cancelled', cancelledCount: res.modifiedCount };
+    }
+
+    let cancelledCount = 0;
+    inMemoryMeetings.forEach((m) => {
+      if (m.seriesId === meeting.seriesId) {
+        const mStart = new Date(m.startTime || m.scheduledDate);
+        const matches =
+          scope === 'following'
+            ? mStart.getTime() >= meetingStartTime.getTime()
+            : mStart.getTime() >= Date.now() - 60000;
+        if (matches) {
+          m.status = 'cancelled';
+          cancelledCount++;
+        }
+      }
+    });
+    notifyCancelled(cancelledCount);
+    return { ...meeting, status: 'cancelled', cancelledCount };
+  }
+
+  // Single occurrence cancellation
   if (connected) {
     const cancelled = await Meeting.findByIdAndUpdate(
       meeting._id,
       { $set: { status: 'cancelled' } },
       { new: true }
     ).lean();
-    notifyCancelled();
+    notifyCancelled(1);
     return cancelled;
   }
 
@@ -869,13 +1292,71 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid) => {
   );
   if (memIdx !== -1) {
     inMemoryMeetings[memIdx].status = 'cancelled';
-    notifyCancelled();
+    notifyCancelled(1);
     return inMemoryMeetings[memIdx];
   }
 
   meeting.status = 'cancelled';
-  notifyCancelled();
+  notifyCancelled(1);
   return meeting;
+};
+
+/**
+ * Validate Recurrence Schedule & Preview upcoming occurrences with conflict checks
+ */
+export const validateRecurrenceSchedule = async (callerUser, payload) => {
+  const { scheduledDate, startTime, endTime, durationMinutes, recurrence, targetUserId } = payload;
+  const start = startTime ? new Date(startTime) : new Date(scheduledDate || Date.now());
+  const now = Date.now();
+  if (isNaN(start.getTime()) || start.getTime() < now - 60000) {
+    const error = new Error('You cannot schedule a meeting in the past. Please select a future date and time.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const durMins = Number(durationMinutes) || 45;
+  const normalizedRule = normalizeRecurrenceRule(recurrence, start);
+  const occurrences = generateRecurrenceOccurrences({
+    startDate: start,
+    startTime: start,
+    endTime: endTime ? new Date(endTime) : null,
+    durationMinutes: durMins,
+    recurrence: normalizedRule,
+  });
+
+  const { connected } = getDbStatus();
+  const userId = targetUserId || callerUser.firebaseUid;
+  let existingMeetings = [];
+
+  if (connected) {
+    existingMeetings = await Meeting.find({
+      $or: [{ hostId: userId }, { 'participants.userId': userId }],
+      status: { $ne: 'cancelled' },
+    }).lean();
+  } else {
+    existingMeetings = inMemoryMeetings.filter(
+      (m) => (m.hostId === userId || m.participants?.some((p) => p.userId === userId)) && m.status !== 'cancelled'
+    );
+  }
+
+  const conflictCheck = checkOccurrencesConflicts(occurrences, existingMeetings);
+
+  return {
+    valid: true,
+    summary: normalizedRule.summary,
+    occurrencesCount: occurrences.length,
+    occurrences: occurrences.map((o) => ({
+      occurrenceIndex: o.occurrenceIndex,
+      start: o.start.toISOString(),
+      end: o.end.toISOString(),
+      date: o.start.toISOString().split('T')[0],
+      dayName: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][o.start.getDay()],
+      timeFormatted: `${o.start.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${o.end.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+    })),
+    hasConflicts: conflictCheck.hasConflicts,
+    conflicts: conflictCheck.conflicts,
+    conflictsCount: conflictCheck.conflictsCount,
+  };
 };
 
 /**
@@ -1435,8 +1916,8 @@ export const getUserSharedCalendar = async (targetUserId, requestingUser) => {
 
     // Full access if self or participant
     if (isMeetingParticipant || sharingPermission === 'details') {
-      // Check if meeting has private flag
-      if (!isMeetingParticipant && (m.privacy === 'private' || m.privacy === 'busy_only')) {
+      // Check if meeting or event has private flag, or is personal goal/task/focus time
+      if (!isMeetingParticipant && (m.privacy === 'private' || m.privacy === 'busy_only' || m.eventType === 'focus' || m.eventType === 'goal' || m.eventType === 'task' || m.isPrivate)) {
         return {
           _id: 'busy_' + (m._id || m.meetingId),
           meetingId: 'busy_' + (m._id || m.meetingId),
@@ -1556,11 +2037,13 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
         { 'participants.email': targetEmail },
       ],
       status: { $ne: 'cancelled' },
+      availabilityStatus: { $ne: 'available' },
       startTime: { $gte: startOfDay, $lte: endOfDay },
     }).lean();
   } else {
     dayMeetings = inMemoryMeetings.filter((m) => {
       if (m.status === 'cancelled') return false;
+      if (m.availabilityStatus === 'available') return false;
       const isHost = m.hostId === user.firebaseUid;
       const isPart = m.participants?.some(
         (p) => p.userId === user.firebaseUid || p.email?.toLowerCase() === targetEmail
@@ -1670,36 +2153,60 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
 
   // Conflict check on target user's calendar
   const targetEmail = targetUser.email.toLowerCase().trim();
-  let conflictingMeeting = null;
+  const effectiveRecurrence = bookingData.recurrence || bookingData.recurrenceRule;
+  const normalizedRule = normalizeRecurrenceRule(effectiveRecurrence, start);
+  const isRecurring = normalizedRule.pattern !== 'none';
 
+  let targetMeetings = [];
   if (connected) {
-    conflictingMeeting = await Meeting.findOne({
+    targetMeetings = await Meeting.find({
       $or: [
         { hostId: targetUser.firebaseUid },
         { 'participants.userId': targetUser.firebaseUid },
         { 'participants.email': targetEmail },
       ],
       status: { $ne: 'cancelled' },
-      $and: [{ startTime: { $lt: end } }, { endTime: { $gt: start } }],
-    });
+    }).lean();
   } else {
-    conflictingMeeting = inMemoryMeetings.find((m) => {
+    targetMeetings = inMemoryMeetings.filter((m) => {
       if (m.status === 'cancelled') return false;
       const isHost = m.hostId === targetUser.firebaseUid;
       const isPart = m.participants?.some(
         (p) => p.userId === targetUser.firebaseUid || p.email?.toLowerCase() === targetEmail
       );
-      if (!isHost && !isPart) return false;
+      return isHost || isPart;
+    });
+  }
+
+  if (isRecurring) {
+    const occurrences = generateRecurrenceOccurrences({
+      startDate: start,
+      startTime: start,
+      endTime: end,
+      durationMinutes: duration,
+      recurrence: normalizedRule,
+    });
+    const conflictCheck = checkOccurrencesConflicts(occurrences, targetMeetings);
+    if (conflictCheck.hasConflicts && !bookingData.skipConflicts) {
+      const conflictDates = conflictCheck.conflicts.map((c) => `${c.date} (${c.time})`).join(', ');
+      const error = new Error(`The selected recurring schedule has conflicts with ${targetUser.name}'s calendar on: ${conflictDates}.`);
+      error.statusCode = 409;
+      error.conflicts = conflictCheck.conflicts;
+      error.conflictsCount = conflictCheck.conflictsCount;
+      throw error;
+    }
+  } else {
+    const conflictingMeeting = targetMeetings.find((m) => {
       const mStart = new Date(m.startTime || m.scheduledDate).getTime();
       const mEnd = new Date(m.endTime || mStart + (Number(m.durationMinutes) || 45) * 60000).getTime();
       return start.getTime() < mEnd && end.getTime() > mStart;
     });
-  }
 
-  if (conflictingMeeting) {
-    const error = new Error('This time slot is no longer available. Please select another slot.');
-    error.statusCode = 409;
-    throw error;
+    if (conflictingMeeting) {
+      const error = new Error('This time slot is no longer available. Please select another slot.');
+      error.statusCode = 409;
+      throw error;
+    }
   }
 
   // Create meeting
@@ -1712,6 +2219,8 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
     durationMinutes: duration,
     timeZone: bookingData.timeZone || 'UTC',
     passcode: bookingData.passcode || '',
+    recurrence: normalizedRule,
+    skipConflicts: Boolean(bookingData.skipConflicts),
     invitees: [{ email: targetUser.email, name: targetUser.name, firebaseUid: targetUser.firebaseUid }],
     settings: {
       waitingRoom: false,
@@ -1730,7 +2239,7 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
     userEmail: targetUser.email,
     type: 'meeting_invitation',
     title: 'New Meeting Booked',
-    message: `${organizerUser.name} booked a meeting "${createdMeeting.title}" with you on ${start.toLocaleDateString()}.`,
+    message: `${organizerUser.name} booked a meeting "${createdMeeting.title}" with you on ${start.toLocaleDateString()}${isRecurring ? ` (${normalizedRule.summary})` : ''}.`,
     meetingId: createdMeeting.meetingCode || createdMeeting.meetingId,
     meetingTitle: createdMeeting.title,
     actor: {

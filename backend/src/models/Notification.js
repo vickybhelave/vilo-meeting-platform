@@ -20,10 +20,16 @@ const notificationSchema = new mongoose.Schema(
         'invitation_accepted',
         'invitation_declined',
         'meeting_starting_soon',
-        'waiting_room_request',
-        'participant_joined',
+        'meeting_reminder',
+        'task_reminder',
+        'goal_reminder',
+        'event_reminder',
+        'event_updated',
+        'meeting_updated',
         'meeting_cancelled',
         'meeting_rescheduled',
+        'waiting_room_request',
+        'participant_joined',
         'general',
       ],
       index: true,
@@ -37,6 +43,29 @@ const notificationSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+    },
+    itemType: {
+      type: String,
+      enum: ['meeting', 'goal', 'task', 'event', 'focus', ''],
+      default: 'meeting',
+      index: true,
+    },
+    itemId: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    itemDate: {
+      type: Date,
+      default: null,
+    },
+    itemTimeStr: {
+      type: String,
+      default: '',
+    },
+    reminderOffsetMinutes: {
+      type: Number,
+      default: 10,
     },
     meetingId: {
       type: String,
@@ -58,6 +87,11 @@ const notificationSchema = new mongoose.Schema(
       default: false,
       index: true,
     },
+    dismissed: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
     metadata: {
       type: mongoose.Schema.Types.Mixed,
       default: {},
@@ -72,6 +106,8 @@ const notificationSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+notificationSchema.index({ userId: 1, read: 1, dismissed: 1, createdAt: -1 });
 
 export const inMemoryNotifications = [];
 

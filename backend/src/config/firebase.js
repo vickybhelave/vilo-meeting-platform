@@ -4,7 +4,7 @@ import { logger } from '../utils/logger.js';
 let firebaseAdminInitialized = false;
 
 export const initFirebaseAdmin = () => {
-  const projectId = process.env.FIREBASE_PROJECT_ID || 'vicky-cf645';
+  const projectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   let privateKey = process.env.FIREBASE_PRIVATE_KEY;
 
@@ -30,7 +30,7 @@ export const initFirebaseAdmin = () => {
       logger.error(`Failed to initialize Firebase Admin SDK: ${err.message}`);
     }
   } else {
-    logger.info(`Firebase client verification active for project: ${projectId}`);
+    logger.info(`Firebase client verification active${projectId ? ` for project: ${projectId}` : ''}`);
   }
 
   return firebaseAdminInitialized;

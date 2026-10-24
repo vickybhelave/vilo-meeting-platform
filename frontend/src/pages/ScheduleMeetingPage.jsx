@@ -24,11 +24,15 @@ import {
   Send,
   CalendarDays,
   UserCheck,
+  Repeat,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useMeetings } from '../hooks/useMeetings.js';
 import UserSearchSelect from '../components/UserSearchSelect.jsx';
 import { formatDate, formatTime } from '../utils/dateFormatter.js';
+import { RecurrenceSelector } from '../components/calendar/RecurrenceSelector.jsx';
+import { ConflictReviewModal } from '../components/calendar/ConflictReviewModal.jsx';
+import ReminderSelector from '../components/ReminderSelector.jsx';
 
 const COMMON_TIMEZONES = [
   { value: 'Asia/Kolkata', label: 'India Standard Time (IST) - Asia/Kolkata' },
@@ -79,13 +83,16 @@ export const ScheduleMeetingPage = () => {
   const [waitingRoom, setWaitingRoom] = useState(false);
   const [participantScreenShare, setParticipantScreenShare] = useState(true);
   const [chatEnabled, setChatEnabled] = useState(true);
-  const [sendReminders, setSendReminders] = useState(true);
+  const [reminders, setReminders] = useState([{ minutesBefore: 10, unit: 'minute', value: 10 }]);
 
   // Status & Success state
   const [loading, setLoading] = useState(false);
   const [formError, setFormError] = useState('');
   const [createdMeeting, setCreatedMeeting] = useState(null);
   const [copied, setCopied] = useState(null);
+  const [recurrence, setRecurrence] = useState({ pattern: 'none', summary: 'Does not repeat' });
+  const [detectedConflicts, setDetectedConflicts] = useState([]);
+  const [showConflictModal, setShowConflictModal] = useState(false);
 
   const durationOptions = [15, 30, 45, 60, 90, 120];
 
@@ -105,8 +112,8 @@ export const ScheduleMeetingPage = () => {
     setPasscode(num);
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async (e, skipConflicts = false) => {
+    if (e) e.preventDefault();
     setFormError('');
 
     if (!title.trim()) {
@@ -154,8 +161,12 @@ export const ScheduleMeetingPage = () => {
         meetingProvider,
         externalMeetingUrl: externalMeetingUrl.trim(),
         passcode: passcode.trim(),
-        sendReminders,
+        reminders,
+        reminderMinutesBefore: reminders.length > 0 ? reminders[0].minutesBefore : 0,
+        sendReminders: reminders.length > 0,
         invitees: selectedInvitees,
+        recurrence,
+        skipConflicts,
         settings: {
           waitingRoom,
           participantScreenShare,
@@ -167,7 +178,17 @@ export const ScheduleMeetingPage = () => {
       setCreatedMeeting(result);
     } catch (err) {
       console.error('Schedule meeting error:', err);
-      setFormError(typeof err === 'string' ? err : err.message || 'Failed to schedule meeting');
+      const conflictList =
+        err.conflicts ||
+        err.response?.data?.conflicts ||
+        err.response?.data?.data?.conflicts;
+
+      if (conflictList && conflictList.length > 0) {
+        setDetectedConflicts(conflictList);
+        setShowConflictModal(true);
+      } else {
+        setFormError(typeof err === 'string' ? err : err.response?.data?.message || err.message || 'Failed to schedule meeting');
+      }
     } finally {
       setLoading(false);
     }
@@ -401,6 +422,22 @@ export const ScheduleMeetingPage = () => {
                   )}
                 </select>
               </div>
+
+              {/* Recurrence Selector */}
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80">
+                <div className="flex items-center gap-2.5">
+                  <Repeat className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <div>
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 block">Repeat Meeting</span>
+                    <span className="text-[11px] text-slate-400">Set schedule recurrence for ongoing syncs</span>
+                  </div>
+                </div>
+                <RecurrenceSelector
+                  value={recurrence}
+                  onChange={setRecurrence}
+                  startDate={new Date(`${date}T${startTime}:00`)}
+                />
+              </div>
             </div>
 
             {/* 4. MEETING TYPE: MODE A (EXTERNAL PROVIDER) vs MODE B (BUILT-IN WEBRTC) */}
@@ -533,21 +570,13 @@ export const ScheduleMeetingPage = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {/* 15-Minute Reminder */}
-                <label className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer transition flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-xs">
-                    <Bell className="w-4 h-4 text-amber-500 shrink-0" />
-                    <div>
-                      <p className="font-bold text-slate-800 dark:text-slate-200">Email Reminder</p>
-                      <p className="text-[10px] text-slate-400">15m before call</p>
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={sendReminders}
-                    onChange={(e) => setSendReminders(e.target.checked)}
-                    className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500 cursor-pointer"
+                {/* Reminders Configuration */}
+                <div className="col-span-full p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <ReminderSelector
+                    reminders={reminders}
+                    onChange={setReminders}
                   />
-                </label>
+                </div>
 
                 {/* Waiting Room */}
                 <label className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer transition flex items-center justify-between">
@@ -818,6 +847,21 @@ export const ScheduleMeetingPage = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {showConflictModal && (
+        <ConflictReviewModal
+          isOpen={showConflictModal}
+          onClose={() => setShowConflictModal(false)}
+          conflicts={detectedConflicts}
+          onSkipConflicts={() => {
+            setShowConflictModal(false);
+            handleSubmit(null, true);
+          }}
+          onAdjustSchedule={() => {
+            setShowConflictModal(false);
+          }}
+        />
       )}
     </div>
   );

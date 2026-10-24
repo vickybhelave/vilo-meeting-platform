@@ -4,6 +4,13 @@ dist/
 coverage/
 .DS_Store
 *.log
+scratch/
+
+# Environment files and credentials
 .env
 .env*
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
 !.env.example

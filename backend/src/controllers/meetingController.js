@@ -15,6 +15,7 @@ import {
   getUserSharedCalendar,
   getUserAvailability,
   bookMeetingSlot,
+  validateRecurrenceSchedule,
 } from '../services/meetingService.js';
 import { sendMeetingInvitationsEmail, sendTestEmail } from '../services/emailService.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
@@ -81,6 +82,23 @@ export const schedule = async (req, res, next) => {
       sendReminders,
       settings,
       invitees,
+      privacy,
+      eventType,
+      color,
+      recurrence,
+      recurrenceRule,
+      skipConflicts,
+      // Type-specific attributes
+      goalStatus,
+      progress,
+      goalCategory,
+      taskStatus,
+      priority,
+      dueDate,
+      location,
+      hasVideoMeeting,
+      availabilityStatus,
+      isPrivate,
     } = req.body;
 
     if (!title || (!scheduledDate && !startTime)) {
@@ -101,12 +119,35 @@ export const schedule = async (req, res, next) => {
       sendReminders,
       settings,
       invitees,
+      privacy,
+      eventType,
+      color,
+      recurrence,
+      recurrenceRule,
+      skipConflicts,
+      goalStatus,
+      progress,
+      goalCategory,
+      taskStatus,
+      priority,
+      dueDate,
+      location,
+      hasVideoMeeting,
+      availabilityStatus,
+      isPrivate,
     });
 
-    return successResponse(res, 'Meeting scheduled successfully', { meeting }, 201);
+    return successResponse(res, 'Meeting scheduled successfully', {
+      meeting,
+      seriesId: meeting.seriesId,
+      seriesMeetingCode: meeting.seriesMeetingCode,
+      occurrences: meeting.occurrences,
+      occurrencesCount: meeting.occurrencesCount,
+      emailDelivery: meeting.emailDelivery,
+    }, 201);
   } catch (error) {
     if (error.statusCode) {
-      return errorResponse(res, error.message, error.statusCode);
+      return errorResponse(res, error.message, error.statusCode, error.conflicts ? { conflicts: error.conflicts, conflictsCount: error.conflictsCount } : {});
     }
     next(error);
   }
@@ -191,7 +232,8 @@ export const getActiveParticipantCount = async (req, res, next) => {
 export const updateMeeting = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const updated = await updateMeetingRecord(id, req.firebaseUid, req.body);
+    const scope = req.body?.scope || req.query?.scope || 'this';
+    const updated = await updateMeetingRecord(id, req.firebaseUid, req.body, { scope });
     return successResponse(res, 'Meeting updated successfully', { meeting: updated });
   } catch (error) {
     if (error.statusCode) {
@@ -209,7 +251,8 @@ export const updateMeeting = async (req, res, next) => {
 export const cancelMeeting = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const cancelled = await cancelMeetingRecord(id, req.firebaseUid);
+    const scope = req.body?.scope || req.query?.scope || 'this';
+    const cancelled = await cancelMeetingRecord(id, req.firebaseUid, { scope });
     return successResponse(res, 'Meeting cancelled successfully', { meeting: cancelled });
   } catch (error) {
     if (error.statusCode) {
@@ -943,7 +986,20 @@ export const getAvailability = async (req, res, next) => {
  */
 export const bookCalendarSlot = async (req, res, next) => {
   try {
-    const { targetUserId, title, description, date, startTime, endTime, durationMinutes, timeZone, passcode } = req.body;
+    const {
+      targetUserId,
+      title,
+      description,
+      date,
+      startTime,
+      endTime,
+      durationMinutes,
+      timeZone,
+      passcode,
+      recurrence,
+      recurrenceRule,
+      skipConflicts,
+    } = req.body;
 
     if (!targetUserId || !startTime) {
       return errorResponse(res, 'Target user ID and startTime are required', 400);
@@ -958,12 +1014,31 @@ export const bookCalendarSlot = async (req, res, next) => {
       durationMinutes,
       timeZone,
       passcode,
+      recurrence: recurrence || recurrenceRule,
+      skipConflicts,
     });
 
     return successResponse(res, 'Meeting booked successfully', { meeting });
   } catch (error) {
     if (error.statusCode) {
-      return errorResponse(res, error.message, error.statusCode);
+      return errorResponse(res, error.message, error.statusCode, error.conflicts ? { conflicts: error.conflicts, conflictsCount: error.conflictsCount } : {});
+    }
+    next(error);
+  }
+};
+
+/**
+ * @desc    Validate Recurrence and Preview Occurrences & Conflicts
+ * @route   POST /api/meetings/validate-recurrence
+ * @access  Private
+ */
+export const validateRecurrence = async (req, res, next) => {
+  try {
+    const result = await validateRecurrenceSchedule(req.user, req.body);
+    return successResponse(res, 'Recurrence validated successfully', result);
+  } catch (error) {
+    if (error.statusCode) {
+      return errorResponse(res, error.message, error.statusCode, error.conflicts ? { conflicts: error.conflicts, conflictsCount: error.conflictsCount } : {});
     }
     next(error);
   }

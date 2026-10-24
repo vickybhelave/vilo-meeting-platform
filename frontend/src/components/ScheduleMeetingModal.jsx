@@ -9,8 +9,12 @@ import {
   MessageSquare,
   Lock,
   Maximize2,
+  Repeat,
 } from 'lucide-react';
 import UserSearchSelect from './UserSearchSelect.jsx';
+import { RecurrenceSelector } from './calendar/RecurrenceSelector.jsx';
+import { ConflictReviewModal } from './calendar/ConflictReviewModal.jsx';
+import ReminderSelector from './ReminderSelector.jsx';
 
 export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
   const navigate = useNavigate();
@@ -29,11 +33,15 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
   const [participantScreenShare, setParticipantScreenShare] = useState(true);
   const [chatEnabled, setChatEnabled] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [reminders, setReminders] = useState([{ minutesBefore: 10, unit: 'minute', value: 10 }]);
+  const [recurrence, setRecurrence] = useState({ pattern: 'none', summary: 'Does not repeat' });
+  const [detectedConflicts, setDetectedConflicts] = useState([]);
+  const [showConflictModal, setShowConflictModal] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const handleSubmit = async (e, skipConflicts = false) => {
+    if (e) e.preventDefault();
     if (!title.trim()) return;
 
     const scheduledDateTime = new Date(`${date}T${time}:00`);
@@ -48,7 +56,6 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
 
     setLoading(true);
     try {
-
       const created = await onSchedule({
         title: title.trim(),
         description: description.trim(),
@@ -56,9 +63,13 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
         startTime: scheduledDateTime,
         durationMinutes: Number(duration),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-        sendReminders: true,
+        reminders,
+        reminderMinutesBefore: reminders.length > 0 ? reminders[0].minutesBefore : 0,
+        sendReminders: reminders.length > 0,
         passcode: passcode.trim(),
         invitees: selectedInvitees,
+        recurrence,
+        skipConflicts,
         settings: {
           waitingRoom,
           participantScreenShare,
@@ -74,7 +85,17 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
       onClose();
     } catch (err) {
       console.error(err);
-      alert(typeof err === 'string' ? err : 'Failed to schedule meeting');
+      const conflictList =
+        err.conflicts ||
+        err.response?.data?.conflicts ||
+        err.response?.data?.data?.conflicts;
+
+      if (conflictList && conflictList.length > 0) {
+        setDetectedConflicts(conflictList);
+        setShowConflictModal(true);
+      } else {
+        alert(typeof err === 'string' ? err : err.response?.data?.message || err.message || 'Failed to schedule meeting');
+      }
     } finally {
       setLoading(false);
     }
@@ -201,6 +222,19 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
             </div>
           </div>
 
+          {/* Repeat Dropdown */}
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
+            <div className="flex items-center gap-2">
+              <Repeat className="w-4 h-4 text-indigo-500 shrink-0" />
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Repeat</span>
+            </div>
+            <RecurrenceSelector
+              value={recurrence}
+              onChange={setRecurrence}
+              startDate={new Date(`${date}T${time}:00`)}
+            />
+          </div>
+
           {/* User Search & Select */}
           <UserSearchSelect
             selectedUsers={selectedInvitees}
@@ -246,6 +280,14 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
             </div>
           </div>
 
+          {/* Reminders Selection */}
+          <div className="pt-1">
+            <ReminderSelector
+              reminders={reminders}
+              onChange={setReminders}
+            />
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
               Agenda / Description (Optional)
@@ -277,6 +319,21 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
           </div>
         </form>
       </div>
+
+      {showConflictModal && (
+        <ConflictReviewModal
+          isOpen={showConflictModal}
+          onClose={() => setShowConflictModal(false)}
+          conflicts={detectedConflicts}
+          onSkipConflicts={() => {
+            setShowConflictModal(false);
+            handleSubmit(null, true);
+          }}
+          onAdjustSchedule={() => {
+            setShowConflictModal(false);
+          }}
+        />
+      )}
     </div>
   );
 };

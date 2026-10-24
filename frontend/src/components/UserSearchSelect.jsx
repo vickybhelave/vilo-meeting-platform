@@ -1,18 +1,50 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Search, Plus, X, User, Check, Mail, AlertCircle, Users } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Search, Plus, X, Check, Mail, AlertCircle, Users, RefreshCw } from 'lucide-react';
 import { userService } from '../services/userService.js';
+import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
 
 export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
+  const { user: currentUser } = useAuth();
   const [query, setQuery] = useState('');
+  const [allUsers, setAllUsers] = useState([]);
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [inputError, setInputError] = useState('');
   const containerRef = useRef(null);
 
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const myEmail = (currentUser?.email || '').toLowerCase().trim();
 
+  // Load all registered users immediately so clicking the box shows them with 0 lag
+  const loadDirectory = useCallback(async (searchQuery = '') => {
+    setSearching(true);
+    setSearchError('');
+    try {
+      const users = await userService.searchUsers(searchQuery.trim());
+      const userList = Array.isArray(users) ? users : [];
+      if (!searchQuery.trim()) {
+        setAllUsers(userList);
+        setResults(userList);
+      } else {
+        setResults(userList);
+      }
+    } catch (err) {
+      console.warn('User directory search error:', err);
+      setSearchError(typeof err === 'string' ? err : err.message || 'Failed to search users. Please retry.');
+    } finally {
+      setSearching(false);
+    }
+  }, []);
+
+  // Pre-load all registered users on component mount
+  useEffect(() => {
+    loadDirectory('');
+  }, [loadDirectory]);
+
+  // Close dropdown on outside click
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
@@ -23,27 +55,35 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Fetch matching users as user types
+  // Instant real-time filtering as user types + debounced backend fetch
   useEffect(() => {
-    if (!dropdownOpen && !query) return;
+    const q = query.trim().toLowerCase();
 
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const users = await userService.searchUsers(query);
-        setResults(users || []);
-      } catch (err) {
-        console.warn('User search notice:', err);
-      } finally {
-        setSearching(false);
-      }
-    }, 200);
+    if (!q) {
+      setResults(allUsers);
+      return;
+    }
+
+    // Instant client filter
+    const localMatches = allUsers.filter((u) => {
+      const name = (u.name || '').toLowerCase();
+      const email = (u.email || '').toLowerCase();
+      return name.includes(q) || email.includes(q);
+    });
+    setResults(localMatches);
+
+    // Debounced server search for any newly registered users
+    const timer = setTimeout(() => {
+      loadDirectory(q);
+    }, 250);
 
     return () => clearTimeout(timer);
-  }, [query, dropdownOpen]);
+  }, [query, allUsers, loadDirectory]);
 
   const handleSelectUser = (user) => {
     const userEmail = (user.email || '').toLowerCase().trim();
+    if (!userEmail) return;
+
     const alreadySelected = selectedUsers.some(
       (u) =>
         (typeof u === 'string' && u.toLowerCase() === userEmail) ||
@@ -112,7 +152,13 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
 
       {/* Search Input Box */}
       <div className="relative">
-        <div className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-500 transition">
+        <div 
+          onClick={() => {
+            setDropdownOpen(true);
+            if (allUsers.length === 0) loadDirectory(query);
+          }}
+          className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-500 transition cursor-text"
+        >
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             type="text"
@@ -120,6 +166,7 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
             onFocus={() => {
               setDropdownOpen(true);
               setInputError('');
+              if (allUsers.length === 0) loadDirectory(query);
             }}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -132,14 +179,17 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
                 handleAddRawEmail();
               }
             }}
-            placeholder="Type email address or search registered users..."
+            placeholder="Click to view all logged-in users, or type name/email..."
             className="w-full bg-transparent text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
           {query.trim() && (
             <button
               type="button"
-              onClick={handleAddRawEmail}
-              className="px-3 py-1 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition shrink-0 cursor-pointer flex items-center gap-1"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleAddRawEmail();
+              }}
+              className="px-3 py-1 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition shrink-0 cursor-pointer flex items-center gap-1 shadow-xs"
             >
               <Plus className="w-3 h-3" />
               <span>Add</span>
@@ -157,29 +207,70 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
 
         {/* Dropdown Results */}
         {dropdownOpen && (
-          <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 max-h-60 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-            {searching ? (
-              <div className="p-4 text-center text-xs text-slate-400">
-                Searching registered users...
+          <div className="absolute top-full left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-50 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {/* Header info bar */}
+            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              <span className="flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-indigo-500" />
+                {query.trim()
+                  ? `Matching Users (${results.length})`
+                  : `All Logged-in Users (${results.length})`}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  loadDirectory(query);
+                }}
+                title="Refresh user directory"
+                className="hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer flex items-center gap-1 text-[10px]"
+              >
+                <RefreshCw className={`w-3 h-3 ${searching ? 'animate-spin text-indigo-500' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {searching && results.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                <span>Searching registered users...</span>
+              </div>
+            ) : searchError ? (
+              <div className="p-4 text-center space-y-2">
+                <p className="text-xs text-rose-500 font-medium flex items-center justify-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{searchError}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => loadDirectory(query)}
+                  className="px-3 py-1 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950 dark:text-rose-300 transition cursor-pointer"
+                >
+                  Retry Search
+                </button>
               </div>
             ) : results.length === 0 ? (
-              <div className="p-4 text-center space-y-1">
+              <div className="p-4 text-center space-y-1.5">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {query ? 'No registered user matches this search.' : 'Type an email address above.'}
+                  {query
+                    ? `No registered users found matching "${query.trim()}".`
+                    : 'No other users registered yet. As soon as someone logs in, they will appear here.'}
                 </p>
                 {query.includes('@') && (
                   <button
                     type="button"
                     onClick={handleAddRawEmail}
-                    className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer"
+                    className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline cursor-pointer inline-flex items-center gap-1"
                   >
-                    Add "{query.trim()}" to invitation list
+                    <Plus className="w-3 h-3" />
+                    <span>Invite "{query.trim()}" to meeting</span>
                   </button>
                 )}
               </div>
             ) : (
               results.map((u) => {
-                const userEmail = (u.email || '').toLowerCase();
+                const userEmail = (u.email || '').toLowerCase().trim();
+                const isMe = myEmail && userEmail === myEmail;
                 const isSelected = selectedUsers.some(
                   (sel) =>
                     (typeof sel === 'string' ? sel : sel.email).toLowerCase() === userEmail
@@ -187,22 +278,29 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
 
                 return (
                   <button
-                    key={u.firebaseUid || u.email}
+                    key={u.firebaseUid || u.email || u._id}
                     type="button"
                     onClick={() => handleSelectUser(u)}
                     disabled={isSelected}
                     className={`w-full text-left p-3 flex items-center justify-between gap-3 transition ${
                       isSelected
-                        ? 'opacity-50 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
+                        ? 'opacity-60 cursor-not-allowed bg-slate-50 dark:bg-slate-800/40'
+                        : 'hover:bg-indigo-50/50 dark:hover:bg-slate-800 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <UserAvatar user={u} size="sm" showStatus={true} />
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                          {u.name}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {u.name || (u.email ? u.email.split('@')[0] : 'User')}
+                          </p>
+                          {isMe && (
+                            <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded-md bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">
+                              You (Host)
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {u.email}
                         </p>
@@ -210,11 +308,11 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
                     </div>
 
                     {isSelected ? (
-                      <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                      <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1 shrink-0">
                         <Check className="w-3.5 h-3.5" /> Added
                       </span>
                     ) : (
-                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5">
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-0.5 shrink-0">
                         <Plus className="w-3.5 h-3.5" /> Select
                       </span>
                     )}
@@ -232,6 +330,7 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
           {selectedUsers.map((item, idx) => {
             const email = typeof item === 'string' ? item : item.email;
             const name = typeof item === 'object' && item.name ? item.name : email.split('@')[0];
+            const isMe = myEmail && email.toLowerCase() === myEmail;
 
             return (
               <span
@@ -240,6 +339,11 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
               >
                 <Mail className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                 <span className="font-semibold truncate max-w-[140px]">{name}</span>
+                {isMe && (
+                  <span className="text-[9px] font-bold px-1 py-0.2 bg-indigo-200/60 dark:bg-indigo-800/60 rounded text-indigo-800 dark:text-indigo-200">
+                    Host
+                  </span>
+                )}
                 <span className="text-[10px] text-indigo-500/70 truncate max-w-[120px]">({email})</span>
                 <button
                   type="button"

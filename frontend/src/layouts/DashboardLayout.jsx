@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Outlet, useNavigate } from 'react-router-dom';
+import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import Navbar from '../components/Navbar.jsx';
 import Sidebar from '../components/Sidebar.jsx';
 import CreateMeetingModal from '../components/CreateMeetingModal.jsx';
@@ -9,6 +9,8 @@ import { useMeetings } from '../hooks/useMeetings.js';
 
 export const DashboardLayout = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isCalendar = location.pathname.startsWith('/calendar');
   const {
     invitations,
     respondToInvitation,
@@ -38,7 +40,7 @@ export const DashboardLayout = () => {
         onOpenJoin={() => setJoinOpen(true)}
       />
 
-      <div className="flex-1 flex max-w-7xl w-full mx-auto">
+      <div className={`flex-1 flex w-full ${isCalendar ? '' : 'max-w-7xl mx-auto'}`}>
         {/* Left Sidebar - Sticky & Fixed, never scrolls with the page */}
         <div className="hidden lg:block shrink-0 sticky top-16 h-[calc(100vh-4rem)]">
           <Sidebar
@@ -49,7 +51,7 @@ export const DashboardLayout = () => {
         </div>
 
         {/* Main Content Area */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">
+        <main className={`flex-1 min-w-0 ${isCalendar ? 'p-0 h-[calc(100vh-4rem)] overflow-hidden' : 'p-4 sm:p-6 lg:p-8'}`}>
           <Outlet
             context={{
               onOpenCreate: () => setCreateOpen(true),

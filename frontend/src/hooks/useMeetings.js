@@ -80,8 +80,8 @@ export const useMeetings = () => {
     return updated;
   };
 
-  const cancelMeeting = async (id) => {
-    const cancelled = await meetingService.cancelMeeting(id);
+  const cancelMeeting = async (id, options = {}) => {
+    const cancelled = await meetingService.cancelMeeting(id, options);
     await fetchMeetings();
     return cancelled;
   };

@@ -24,16 +24,32 @@ export const globalSearch = async (req, res, next) => {
     let foundMeetings = [];
     let foundMeetingIds = [];
 
+    const safeRegex = new RegExp(rawQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+
     if (connected) {
       // 1. Search Users
-      foundUsers = await User.find({
-        firebaseUid: { $ne: currentUid },
-        $or: [
-          { name: { $regex: rawQuery, $options: 'i' } },
-          { email: { $regex: rawQuery, $options: 'i' } },
-        ],
-      })
-        .select('firebaseUid name email profilePhoto status role')
+      const userConditions = [
+        {
+          $or: [
+            { 'preferences.privacy.searchVisibility': { $ne: 'private' } },
+            { 'preferences.privacy.searchVisibility': { $exists: false } },
+            { preferences: { $exists: false } },
+          ],
+        },
+        {
+          $or: [
+            { name: safeRegex },
+            { email: safeRegex },
+          ],
+        },
+      ];
+      if (req.query.excludeSelf === 'true') {
+        if (currentUid) userConditions.push({ firebaseUid: { $ne: currentUid } });
+        if (req.user?.email) userConditions.push({ email: { $ne: req.user.email.toLowerCase().trim() } });
+      }
+
+      foundUsers = await User.find({ $and: userConditions })
+        .select('firebaseUid name email profilePhoto status role createdAt isOnline')
         .limit(10)
         .lean();
 

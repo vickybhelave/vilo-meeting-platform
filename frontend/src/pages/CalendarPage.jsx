@@ -66,12 +66,28 @@ export const CalendarPage = () => {
     workingHours: { enabled: true, start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] },
   });
 
+  // Type filter checkboxes state
+  const [typeFilters, setTypeFilters] = useState({
+    meeting: true,
+    goal: true,
+    task: true,
+    event: true,
+    focus: true,
+  });
+
+  const handleToggleTypeFilter = (typeId) => {
+    setTypeFilters((prev) => ({ ...prev, [typeId]: !prev[typeId] }));
+  };
+
   // Modals state
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createSlotData, setCreateSlotData] = useState({
     date: new Date(),
     hour: 9,
     minutes: 0,
+    eventType: 'meeting',
+    title: '',
+    durationMinutes: 60,
   });
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [selectedMeeting, setSelectedMeeting] = useState(null);
@@ -163,6 +179,13 @@ export const CalendarPage = () => {
       list = allUserMeetings;
     }
 
+    // Filter by type checkboxes (meeting, goal, task, event, focus)
+    list = list.filter((m) => {
+      let type = m.eventType || 'meeting';
+      if (type === 'booking') type = 'meeting';
+      return typeFilters[type] !== false;
+    });
+
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       list = list.filter((m) => {
@@ -174,7 +197,7 @@ export const CalendarPage = () => {
     }
 
     return list;
-  }, [activePerson, sharedEvents, allUserMeetings, searchQuery]);
+  }, [activePerson, sharedEvents, allUserMeetings, searchQuery, typeFilters]);
 
   // Navigation handlers
   const handleToday = () => {
@@ -217,14 +240,22 @@ export const CalendarPage = () => {
     setSelectedDate(d);
   };
 
-  // Click on empty time slot to create
-  const handleCreateAtTime = (date, hour, minutes = 0) => {
+  // Open create modal with prefilled data or eventType
+  const handleOpenCreate = (slotOrType = {}) => {
     setCreateSlotData({
-      date,
-      hour,
-      minutes,
+      date: slotOrType.date || selectedDate,
+      hour: slotOrType.hour !== undefined ? slotOrType.hour : 9,
+      minutes: slotOrType.minutes !== undefined ? slotOrType.minutes : 0,
+      eventType: slotOrType.eventType || 'meeting',
+      title: slotOrType.title || '',
+      durationMinutes: slotOrType.durationMinutes || 60,
     });
     setCreateModalOpen(true);
+  };
+
+  // Click on empty time slot to create
+  const handleCreateAtTime = (date, hour, minutes = 0) => {
+    handleOpenCreate({ date, hour, minutes });
   };
 
   // Click on event card to view details
@@ -258,7 +289,7 @@ export const CalendarPage = () => {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-5.5rem)] min-h-[700px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl sm:rounded-3xl shadow-sm overflow-hidden animate-fadeIn">
+    <div className="flex flex-col h-[calc(100vh-4rem)] w-full bg-white dark:bg-slate-900 border-0 rounded-none shadow-none overflow-hidden animate-fadeIn">
       {/* Top Google Calendar-style Header */}
       <CalendarHeader
         currentDate={currentDate}
@@ -291,19 +322,14 @@ export const CalendarPage = () => {
               currentDate={currentDate}
               selectedDate={selectedDate}
               onSelectDate={handleSelectDateFromMini}
-              onOpenCreate={() => {
-                setCreateSlotData({
-                  date: selectedDate,
-                  hour: 9,
-                  minutes: 0,
-                });
-                setCreateModalOpen(true);
-              }}
+              onOpenCreate={handleOpenCreate}
               activePerson={activePerson}
               onSelectPerson={handleSelectPerson}
               onClearPerson={handleClearPerson}
               allMeetings={allUserMeetings}
               firstDayOfWeek={userSettings.firstDayOfWeek || 0}
+              typeFilters={typeFilters}
+              onToggleTypeFilter={handleToggleTypeFilter}
             />
           )}
         </div>
@@ -419,6 +445,9 @@ export const CalendarPage = () => {
         initialDate={createSlotData.date}
         initialHour={createSlotData.hour}
         initialMinutes={createSlotData.minutes}
+        initialEventType={createSlotData.eventType}
+        initialTitle={createSlotData.title}
+        initialDuration={createSlotData.durationMinutes}
         onSchedule={scheduleMeeting}
       />
 
@@ -431,6 +460,7 @@ export const CalendarPage = () => {
         onJoin={handleJoinMeeting}
         onEdit={handleEditMeeting}
         onCancel={handleCancelMeeting}
+        onSave={handleSaveEdit}
       />
 
       {/* Edit Meeting Modal */}

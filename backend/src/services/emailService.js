@@ -5,8 +5,17 @@ import EmailLog, { inMemoryEmailLogs } from '../models/EmailLog.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../utils/logger.js';
 
-const DEFAULT_SENDER_NAME = 'Vilo Meetings';
-const DEFAULT_SENDER_EMAIL = 'onboarding@resend.dev';
+export const getBaseUrl = () => {
+  return (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5000').replace(/\/$/, '');
+};
+
+export const getDefaultSenderName = () => {
+  return (process.env.EMAIL_FROM_NAME || 'Vilo Meetings').trim();
+};
+
+export const getDefaultSenderEmail = () => {
+  return (process.env.EMAIL_FROM || process.env.SMTP_USER || process.env.RESEND_FROM_EMAIL || '').trim();
+};
 
 /**
  * Configure and cache Resend API client
@@ -43,21 +52,26 @@ let cachedTransporter = null;
 export const getTransporter = async () => {
   if (cachedTransporter) return cachedTransporter;
 
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_SECURE } = process.env;
+  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_AUTH_USER, SMTP_PASS, SMTP_SECURE } = process.env;
+  const authUser = (SMTP_AUTH_USER || SMTP_USER || '').trim();
 
-  if (SMTP_HOST && SMTP_USER && SMTP_PASS) {
+  if (SMTP_HOST && authUser && SMTP_PASS) {
     const cleanPass = SMTP_PASS.replace(/\s+/g, '');
-    logger.info(`[Email] Initializing SMTP Transport using ${SMTP_USER} on ${SMTP_HOST}:${SMTP_PORT || 587}`);
+    logger.info(`[Email] Initializing SMTP Transport using ${authUser} on ${SMTP_HOST}:${SMTP_PORT || 587}`);
     cachedTransporter = nodemailer.createTransport({
       host: SMTP_HOST,
       port: Number(SMTP_PORT) || 587,
       secure: SMTP_SECURE === 'true' || Number(SMTP_PORT) === 465,
       auth: {
-        user: SMTP_USER.trim(),
+        user: authUser,
         pass: cleanPass,
       },
     });
     return cachedTransporter;
+  }
+
+  if (SMTP_HOST && (!authUser || !SMTP_PASS)) {
+    logger.warn('[Email] SMTP_HOST is defined in .env, but SMTP_USER or SMTP_PASS is missing. SMTP transport will not be active.');
   }
 
   // Graceful development / sandbox test transport
@@ -75,19 +89,24 @@ export const getTransporter = async () => {
  * Get verified Sender Email formatted for Resend / SMTP
  */
 export const getSenderEmail = (customSender) => {
-  const isResend = Boolean(getResendClient());
-  if (!isResend && process.env.SMTP_USER) {
-    const fromName = process.env.EMAIL_FROM_NAME || DEFAULT_SENDER_NAME;
-    return `"${fromName}" <${process.env.SMTP_USER.trim()}>`;
+  const fromName = getDefaultSenderName();
+
+  if (customSender && customSender.trim()) {
+    const raw = customSender.trim();
+    if (raw.includes('<') && raw.includes('>')) return raw;
+    return `"${fromName}" <${raw}>`;
   }
 
-  const envSender = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM;
-  const raw = (customSender || envSender || DEFAULT_SENDER_EMAIL).trim();
-
-  if (raw.includes('<') && raw.includes('>')) {
-    return raw;
+  const defaultEmail = getDefaultSenderEmail();
+  const configuredFrom = (process.env.EMAIL_FROM || process.env.RESEND_FROM_EMAIL || defaultEmail).trim();
+  if (!configuredFrom) {
+    logger.warn('[Email] No sender email configured in .env. Please set EMAIL_FROM, SMTP_USER, or RESEND_FROM_EMAIL.');
+    return `"${fromName}" <no-reply@vilo.app>`;
   }
-  return `${DEFAULT_SENDER_NAME} <${raw}>`;
+  if (configuredFrom.includes('<') && configuredFrom.includes('>')) {
+    return configuredFrom;
+  }
+  return `"${fromName}" <${configuredFrom}>`;
 };
 
 /**
@@ -100,10 +119,12 @@ export const generateIcsContent = ({
   startDateTime,
   endDateTime,
   meetingUrl,
-  hostName = DEFAULT_SENDER_NAME,
-  hostEmail = DEFAULT_SENDER_EMAIL,
+  hostName,
+  hostEmail,
   status = 'CONFIRMED',
 }) => {
+  const resolvedHostName = hostName || getDefaultSenderName();
+  const resolvedHostEmail = hostEmail || getDefaultSenderEmail() || 'no-reply@vilo.app';
   const formatDateToICS = (date) => {
     const d = new Date(date);
     return d.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
@@ -131,7 +152,7 @@ export const generateIcsContent = ({
     `SUMMARY:${cleanTitle}`,
     `DESCRIPTION:${cleanDesc}\\n\\nJoin URL: ${meetingUrl}`,
     `LOCATION:${meetingUrl}`,
-    `ORGANIZER;CN="${hostName}":mailto:${hostEmail}`,
+    `ORGANIZER;CN="${resolvedHostName}":mailto:${resolvedHostEmail}`,
     `STATUS:${status}`,
     'BEGIN:VALARM',
     'TRIGGER:-PT15M',
@@ -433,19 +454,15 @@ export const sendMeetingInvitationsEmail = async (meeting, recipients, host, opt
   if (results.total === 0) return results;
 
   // 2. Base URL & Join Link
-  const baseUrl = (
-    process.env.APP_BASE_URL ||
-    process.env.CLIENT_URL ||
-    'http://localhost:5000'
-  ).replace(/\/$/, '');
+  const baseUrl = getBaseUrl();
 
   let directJoinUrl = meeting.externalMeetingUrl;
   if (!directJoinUrl || meeting.meetingProvider === 'builtin') {
     directJoinUrl = `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
   }
 
-  const hostName = host?.name || DEFAULT_SENDER_NAME;
-  const hostEmail = host?.email || DEFAULT_SENDER_EMAIL;
+  const hostName = host?.name || getDefaultSenderName();
+  const hostEmail = host?.email || getDefaultSenderEmail();
   const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
 
@@ -677,7 +694,7 @@ export const sendMeetingCancellationEmail = async (meeting, host) => {
   if (recipients.length === 0) return { sent: 0 };
 
   const resend = getResendClient();
-  const hostName = host?.name || DEFAULT_SENDER_NAME;
+  const hostName = host?.name || getDefaultSenderName();
   const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
   const dateStr = formatDisplayDate(meeting.startTime || meeting.scheduledDate, timeZone);
@@ -758,9 +775,9 @@ export const sendMeetingUpdateEmail = async (meeting, host) => {
   if (recipients.length === 0) return { sent: 0 };
 
   const resend = getResendClient();
-  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5000').replace(/\/$/, '');
+  const baseUrl = getBaseUrl();
   const directJoinUrl = meeting.externalMeetingUrl || `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
-  const hostName = host?.name || DEFAULT_SENDER_NAME;
+  const hostName = host?.name || getDefaultSenderName();
   const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';
 
@@ -848,7 +865,7 @@ export const sendMeetingReminderEmail = async (meeting) => {
   if (recipients.length === 0) return { sent: 0 };
 
   const resend = getResendClient();
-  const baseUrl = (process.env.APP_BASE_URL || process.env.CLIENT_URL || 'http://localhost:5000').replace(/\/$/, '');
+  const baseUrl = getBaseUrl();
   const directJoinUrl = meeting.externalMeetingUrl || `${baseUrl}/meet/${meeting.meetingCode || meeting.meetingId}`;
   const senderEmail = getSenderEmail();
   const timeZone = meeting.timeZone || 'UTC';

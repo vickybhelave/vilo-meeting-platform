@@ -16,7 +16,7 @@ const meetingSchema = new mongoose.Schema(
     },
     meetingUrl: {
       type: String,
-      required: true,
+      default: '',
     },
     title: {
       type: String,
@@ -61,7 +61,7 @@ const meetingSchema = new mongoose.Schema(
     },
     meetingProvider: {
       type: String,
-      enum: ['builtin', 'google_meet', 'zoom', 'external'],
+      enum: ['builtin', 'google_meet', 'zoom', 'external', 'none'],
       default: 'builtin',
     },
     externalMeetingUrl: {
@@ -74,7 +74,7 @@ const meetingSchema = new mongoose.Schema(
     },
     reminderMinutesBefore: {
       type: Number,
-      default: 15,
+      default: 10,
     },
     reminderSent: {
       type: Boolean,
@@ -82,6 +82,18 @@ const meetingSchema = new mongoose.Schema(
     },
     reminderSentAt: {
       type: Date,
+    },
+    reminders: {
+      type: [
+        {
+          minutesBefore: { type: Number, default: 10 },
+          unit: { type: String, enum: ['minute', 'hour', 'day'], default: 'minute' },
+          value: { type: Number, default: 10 },
+          sent: { type: Boolean, default: false },
+          sentAt: { type: Date, default: null },
+        },
+      ],
+      default: [{ minutesBefore: 10, unit: 'minute', value: 10, sent: false }],
     },
     scheduledDate: {
       type: Date,
@@ -122,12 +134,135 @@ const meetingSchema = new mongoose.Schema(
     },
     eventType: {
       type: String,
-      enum: ['meeting', 'event', 'booking', 'focus'],
+      enum: ['meeting', 'goal', 'task', 'event', 'focus', 'booking'],
       default: 'meeting',
+      index: true,
+    },
+    // Goal-specific metadata
+    goalStatus: {
+      type: String,
+      enum: ['not_started', 'in_progress', 'completed'],
+      default: 'not_started',
+    },
+    progress: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    goalCategory: {
+      type: String,
+      default: '',
+    },
+    // Task-specific metadata
+    taskStatus: {
+      type: String,
+      enum: ['pending', 'completed'],
+      default: 'pending',
+    },
+    priority: {
+      type: String,
+      enum: ['low', 'medium', 'high'],
+      default: 'medium',
+    },
+    dueDate: {
+      type: Date,
+      default: null,
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
+    // General Event metadata
+    location: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    hasVideoMeeting: {
+      type: Boolean,
+      default: false,
+    },
+    // Focus Time / Busy metadata
+    availabilityStatus: {
+      type: String,
+      enum: ['busy', 'available'],
+      default: 'busy',
+    },
+    isPrivate: {
+      type: Boolean,
+      default: true,
     },
     color: {
       type: String,
       default: '#0284c7',
+    },
+    isRecurring: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    seriesId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    seriesMeetingCode: {
+      type: String,
+      default: null,
+    },
+    seriesMeetingId: {
+      type: String,
+      default: null,
+    },
+    recurrenceRule: {
+      pattern: {
+        type: String,
+        enum: ['none', 'daily', 'weekday', 'weekly', 'biweekly', 'monthly', 'yearly', 'custom'],
+        default: 'none',
+      },
+      interval: {
+        type: Number,
+        default: 1,
+      },
+      unit: {
+        type: String,
+        enum: ['day', 'week', 'month', 'year'],
+        default: 'week',
+      },
+      daysOfWeek: {
+        type: [Number],
+        default: [],
+      },
+      endType: {
+        type: String,
+        enum: ['never', 'date', 'count'],
+        default: 'never',
+      },
+      endDate: {
+        type: Date,
+        default: null,
+      },
+      count: {
+        type: Number,
+        default: null,
+      },
+      summary: {
+        type: String,
+        default: '',
+      },
+    },
+    occurrenceIndex: {
+      type: Number,
+      default: 0,
+    },
+    totalOccurrences: {
+      type: Number,
+      default: 1,
+    },
+    isException: {
+      type: Boolean,
+      default: false,
     },
     settings: {
       waitingRoom: {
@@ -223,6 +358,7 @@ meetingSchema.index({ 'host.userId': 1, scheduledDate: -1 });
 meetingSchema.index({ 'participants.userId': 1, scheduledDate: -1 });
 meetingSchema.index({ 'participants.email': 1, scheduledDate: -1 });
 meetingSchema.index({ status: 1, scheduledDate: -1 });
+meetingSchema.index({ seriesId: 1, startTime: 1 });
 
 export const inMemoryMeetings = [];
 

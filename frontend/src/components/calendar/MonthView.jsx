@@ -1,6 +1,14 @@
 import React from 'react';
 import { getMonthGrid, formatGoogleTime } from '../../utils/calendarLayout.js';
-import { Lock } from 'lucide-react';
+import {
+  Lock,
+  Repeat,
+  Video,
+  Target,
+  CheckSquare,
+  Calendar as CalendarIcon,
+  Moon,
+} from 'lucide-react';
 
 export const MonthView = ({
   selectedDate,
@@ -18,6 +26,55 @@ export const MonthView = ({
   const dayHeaders = firstDayOfWeek === 1
     ? ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
     : ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+
+  const getTypeChip = (ev) => {
+    const type = ev.eventType || 'meeting';
+    const isCompleted = type === 'task' && ev.taskStatus === 'completed';
+
+    if (ev.isBusyOnly || type === 'busy') {
+      return {
+        icon: <Lock className="w-2.5 h-2.5 shrink-0" />,
+        className: 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400',
+      };
+    }
+    if (ev.isShared) {
+      return {
+        icon: <Video className="w-2.5 h-2.5 shrink-0" />,
+        className: 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 border-l-2 border-amber-500',
+      };
+    }
+
+    switch (type) {
+      case 'goal':
+        return {
+          icon: <Target className="w-2.5 h-2.5 shrink-0 text-emerald-600 dark:text-emerald-400" />,
+          className: 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-900 dark:text-emerald-200 border-l-2 border-emerald-500',
+        };
+      case 'task':
+        return {
+          icon: <CheckSquare className="w-2.5 h-2.5 shrink-0 text-indigo-600 dark:text-indigo-400" />,
+          className: isCompleted
+            ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 line-through'
+            : 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-900 dark:text-indigo-200 border-l-2 border-indigo-500',
+        };
+      case 'event':
+        return {
+          icon: <CalendarIcon className="w-2.5 h-2.5 shrink-0 text-amber-600 dark:text-amber-400" />,
+          className: 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border-l-2 border-amber-500',
+        };
+      case 'focus':
+        return {
+          icon: <Moon className="w-2.5 h-2.5 shrink-0 text-purple-600 dark:text-purple-400" />,
+          className: 'bg-purple-100 dark:bg-purple-950/80 text-purple-900 dark:text-purple-200 border-l-2 border-purple-500',
+        };
+      default:
+        return {
+          icon: <Video className="w-2.5 h-2.5 shrink-0 text-blue-600 dark:text-blue-400" />,
+          className: 'bg-blue-100 dark:bg-blue-950/80 text-blue-800 dark:text-blue-200 border-l-2 border-blue-600',
+        };
+    }
+  };
+
 
   return (
     <div className="flex-1 flex flex-col h-full bg-white dark:bg-slate-900 overflow-hidden select-none">
@@ -88,8 +145,8 @@ export const MonthView = ({
               {/* Event Chips */}
               <div className="space-y-1 flex-1 overflow-hidden">
                 {visibleEvents.map((ev) => {
+                  const { icon, className } = getTypeChip(ev);
                   const isBusy = ev.isBusyOnly || ev.eventType === 'busy';
-                  const isShared = ev.isShared;
 
                   return (
                     <div
@@ -98,18 +155,16 @@ export const MonthView = ({
                         e.stopPropagation();
                         onSelectEvent(ev);
                       }}
-                      className={`px-1.5 py-0.5 rounded text-[11px] font-medium truncate flex items-center gap-1 transition shadow-2xs hover:shadow-xs cursor-pointer ${
-                        isBusy
-                          ? 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                          : isShared
-                          ? 'bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 border-l-2 border-amber-500'
-                          : 'bg-blue-100 dark:bg-blue-950/80 text-blue-800 dark:text-blue-200 border-l-2 border-blue-600'
-                      }`}
+                      className={`px-1.5 py-0.5 rounded text-[11px] font-medium truncate flex items-center gap-1 transition shadow-2xs hover:shadow-xs cursor-pointer ${className}`}
                       title={`${ev.title} (${formatGoogleTime(ev.startTime)})`}
                     >
+                      {icon}
                       <span className="font-mono text-[9px] font-bold opacity-80 shrink-0">
                         {formatGoogleTime(ev.startTime)}
                       </span>
+                      {(ev.isRecurring || ev.seriesId) && (
+                        <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                      )}
                       <span className="truncate">{ev.title}</span>
                       {isBusy && <Lock className="w-2.5 h-2.5 shrink-0 ml-auto" />}
                     </div>

@@ -23,7 +23,6 @@ import {
   AlertCircle,
   Play,
   FileText,
-  MonitorUp,
   ClipboardPaste,
   Radio,
   CalendarCheck,
@@ -372,8 +371,8 @@ export const DashboardPage = () => {
         </div>
       </div>
 
-      {/* 2. COMMAND LAUNCHER: 4 DISTINCT PRODUCTION-GRADE ACTION CARDS */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" aria-label="Action Launcher">
+      {/* 2. COMMAND LAUNCHER: ACTION CARDS */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4" aria-label="Action Launcher">
         {/* Card 1: Start Instant Meeting */}
         <div className="bg-gradient-to-br from-indigo-600 to-indigo-700 text-white rounded-2xl p-5 shadow-lg shadow-indigo-600/15 flex flex-col justify-between relative overflow-hidden group">
           <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full blur-2xl group-hover:scale-125 transition-transform duration-500" />
@@ -492,34 +491,6 @@ export const DashboardPage = () => {
               className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-xs font-medium transition cursor-pointer"
             >
               Calendar
-            </button>
-          </div>
-        </div>
-
-        {/* Card 4: Screen Share & Presentation Room */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-2xl p-5 shadow-sm transition flex flex-col justify-between">
-          <div className="space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
-              <MonitorUp className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            </div>
-            <div>
-              <h2 className="font-bold text-base text-slate-900 dark:text-white">
-                Screen Sharing
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Present decks, tabs, and full screens with low latency WebRTC.
-              </p>
-            </div>
-          </div>
-
-          <div className="pt-5">
-            <button
-              type="button"
-              onClick={onOpenCreate}
-              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/80 text-slate-800 dark:text-slate-200 text-xs font-semibold transition cursor-pointer"
-            >
-              <MonitorUp className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>Launch & Present</span>
             </button>
           </div>
         </div>

@@ -5,7 +5,15 @@ import {
   formatTimeRange,
   HOUR_HEIGHT,
 } from '../../utils/calendarLayout.js';
-import { Lock } from 'lucide-react';
+import {
+  Lock,
+  Repeat,
+  Video,
+  Target,
+  CheckSquare,
+  Calendar as CalendarIcon,
+  Moon,
+} from 'lucide-react';
 
 export const WeekView = ({
   selectedDate,
@@ -21,6 +29,61 @@ export const WeekView = ({
     const n = new Date();
     return n.getHours() * 60 + n.getMinutes();
   });
+
+  const getTypeDetails = (ev) => {
+    const type = ev.eventType || 'meeting';
+    const isTaskCompleted = type === 'task' && ev.taskStatus === 'completed';
+
+    if (ev.isBusyOnly || type === 'busy') {
+      return {
+        icon: <Lock className="w-2.5 h-2.5 shrink-0" />,
+        className: 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300',
+      };
+    }
+    if (ev.status === 'cancelled') {
+      return {
+        icon: <Video className="w-2.5 h-2.5 shrink-0" />,
+        className: 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 line-through',
+      };
+    }
+    if (ev.isShared) {
+      return {
+        icon: <Video className="w-2.5 h-2.5 shrink-0" />,
+        className: 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100',
+      };
+    }
+
+    switch (type) {
+      case 'goal':
+        return {
+          icon: <Target className="w-2.5 h-2.5 shrink-0 text-emerald-600 dark:text-emerald-400" />,
+          className: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 text-emerald-900 dark:text-emerald-200',
+        };
+      case 'task':
+        return {
+          icon: <CheckSquare className="w-2.5 h-2.5 shrink-0 text-indigo-600 dark:text-indigo-400" />,
+          className: isTaskCompleted
+            ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-300 dark:border-slate-700 text-slate-400 dark:text-slate-500 line-through'
+            : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-400 text-indigo-900 dark:text-indigo-200',
+        };
+      case 'event':
+        return {
+          icon: <CalendarIcon className="w-2.5 h-2.5 shrink-0 text-amber-600 dark:text-amber-400" />,
+          className: 'bg-amber-50 dark:bg-amber-950/50 border-amber-400 text-amber-900 dark:text-amber-200',
+        };
+      case 'focus':
+        return {
+          icon: <Moon className="w-2.5 h-2.5 shrink-0 text-purple-600 dark:text-purple-400" />,
+          className: 'bg-purple-50 dark:bg-purple-950/50 border-purple-400 text-purple-900 dark:text-purple-200',
+        };
+      default:
+        return {
+          icon: <Video className="w-2.5 h-2.5 shrink-0 text-[#0284c7] dark:text-sky-300" />,
+          className: 'bg-[#e8f0fe] dark:bg-sky-950/50 border border-[#0284c7] text-[#0284c7] dark:text-sky-200',
+        };
+    }
+  };
+
 
   useEffect(() => {
     const update = () => {
@@ -192,8 +255,8 @@ export const WeekView = ({
 
                   {/* Rendered events */}
                   {positioned.map((ev) => {
+                    const { icon, className } = getTypeDetails(ev);
                     const isBusy = ev.isBusyOnly || ev.eventType === 'busy';
-                    const isShared = ev.isShared;
 
                     return (
                       <div
@@ -208,21 +271,21 @@ export const WeekView = ({
                           left: `${ev.leftPercent}%`,
                           width: `${ev.widthPercent}%`,
                         }}
-                        className={`absolute rounded-xl px-2 py-1 overflow-hidden transition shadow-2xs hover:shadow-md cursor-pointer border select-none ${
-                          isBusy
-                            ? 'bg-slate-100 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                            : isShared
-                            ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
-                            : 'bg-[#e8f0fe] dark:bg-sky-950/50 border border-[#039be5] text-[#039be5] dark:text-sky-300'
-                        }`}
+                        className={`absolute rounded-xl px-2 py-1 overflow-hidden transition shadow-2xs hover:shadow-md cursor-pointer border select-none ${className}`}
                         title={`${ev.title} (${formatTimeRange(ev.startTime, ev.endTime, ev.durationMinutes)})`}
                       >
                         <div className="flex items-center justify-between gap-1 leading-tight">
-                          <span className="font-semibold text-[11px] truncate">{ev.title}</span>
+                          <span className="font-semibold text-[11px] truncate flex items-center gap-1.5">
+                            {icon}
+                            {(ev.isRecurring || ev.seriesId) && (
+                              <Repeat className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                            )}
+                            <span className="truncate">{ev.title}</span>
+                          </span>
                           {isBusy && <Lock className="w-2.5 h-2.5 text-slate-400 shrink-0" />}
                         </div>
                         {ev.height > 28 && (
-                          <div className="text-[9.5px] font-medium opacity-90 truncate mt-0.5 text-[#0288d1] dark:text-sky-200">
+                          <div className="text-[9.5px] font-medium opacity-90 truncate mt-0.5">
                             {formatTimeRange(ev.startTime, ev.endTime, ev.durationMinutes)}
                           </div>
                         )}

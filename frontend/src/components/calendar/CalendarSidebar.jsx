@@ -13,6 +13,11 @@ import {
   X,
   UserCheck,
   Check,
+  Video,
+  Target,
+  CheckSquare,
+  CalendarDays,
+  Moon,
 } from 'lucide-react';
 import { getMonthGrid } from '../../utils/calendarLayout.js';
 import { searchService } from '../../services/searchService.js';
@@ -28,17 +33,27 @@ export const CalendarSidebar = ({
   onClearPerson,
   allMeetings = [],
   firstDayOfWeek = 0,
+  typeFilters = {
+    meeting: true,
+    goal: true,
+    task: true,
+    event: true,
+    focus: true,
+  },
+  onToggleTypeFilter,
 }) => {
   const [miniYear, setMiniYear] = useState(selectedDate.getFullYear());
   const [miniMonth, setMiniMonth] = useState(selectedDate.getMonth());
   const [createDropdownOpen, setCreateDropdownOpen] = useState(false);
   const [bookingCollapsed, setBookingCollapsed] = useState(false);
+  const [calendarsCollapsed, setCalendarsCollapsed] = useState(false);
   const [insightsCollapsed, setInsightsCollapsed] = useState(false);
 
   // People search state
   const [peopleSearchQuery, setPeopleSearchQuery] = useState('');
   const [peopleResults, setPeopleResults] = useState([]);
   const [peopleLoading, setPeopleLoading] = useState(false);
+  const [peopleError, setPeopleError] = useState('');
   const [peopleDropdownOpen, setPeopleDropdownOpen] = useState(false);
   const peopleRef = useRef(null);
   const createRef = useRef(null);
@@ -67,18 +82,21 @@ export const CalendarSidebar = ({
   useEffect(() => {
     if (!peopleSearchQuery.trim()) {
       setPeopleResults([]);
+      setPeopleError('');
       setPeopleDropdownOpen(false);
       return;
     }
 
     const timer = setTimeout(async () => {
       setPeopleLoading(true);
+      setPeopleError('');
       try {
         const users = await searchService.searchUsers(peopleSearchQuery);
         setPeopleResults(users || []);
         setPeopleDropdownOpen(true);
       } catch (err) {
-        console.warn('People search notice:', err);
+        console.warn('People search error:', err);
+        setPeopleError('Failed to search users. Please retry.');
       } finally {
         setPeopleLoading(false);
       }
@@ -151,14 +169,22 @@ export const CalendarSidebar = ({
     ? ['M', 'T', 'W', 'T', 'F', 'S', 'S']
     : ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
+  const CALENDAR_TYPES = [
+    { id: 'meeting', label: 'Meetings', color: '#0284c7', icon: Video },
+    { id: 'goal', label: 'Goals', color: '#10b981', icon: Target },
+    { id: 'task', label: 'Tasks', color: '#6366f1', icon: CheckSquare },
+    { id: 'event', label: 'Events', color: '#f59e0b', icon: CalendarDays },
+    { id: 'focus', label: 'Focus Time', color: '#8b5cf6', icon: Moon },
+  ];
+
   return (
-    <aside className="w-64 sm:w-68 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 p-3 sm:p-4 space-y-5 overflow-y-auto select-none">
-      {/* 1. Google Calendar-Style "+ Create" Pill Button */}
+    <aside className="w-full shrink-0 bg-white dark:bg-slate-900 p-3 sm:p-4 space-y-5 select-none">
+      {/* 1. Google Calendar-Style "+ Create" Pill Button with 5 Options */}
       <div className="relative" ref={createRef}>
         <div className="flex items-center">
           <button
             type="button"
-            onClick={() => onOpenCreate({ eventType: 'meeting' })}
+            onClick={() => setCreateDropdownOpen(!createDropdownOpen)}
             className="flex items-center gap-3 px-5 py-3 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:shadow-md hover:bg-slate-50 dark:hover:bg-slate-750 transition cursor-pointer shadow-xs text-slate-800 dark:text-white font-medium text-sm group"
           >
             <div className="w-6 h-6 flex items-center justify-center">
@@ -166,50 +192,99 @@ export const CalendarSidebar = ({
             </div>
             <span>Create</span>
             <ChevronDown
-              onClick={(e) => {
-                e.stopPropagation();
-                setCreateDropdownOpen(!createDropdownOpen);
-              }}
-              className="w-4 h-4 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 ml-1"
+              className={`w-4 h-4 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 ml-1 transition-transform ${createDropdownOpen ? 'rotate-180' : ''}`}
             />
           </button>
         </div>
 
         {createDropdownOpen && (
-          <div className="absolute left-0 mt-2 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-50 animate-fadeIn text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenCreate({ eventType: 'meeting' });
-                setCreateDropdownOpen(false);
-              }}
-              className="w-full text-left px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 text-slate-700 dark:text-slate-200 font-medium"
-            >
-              <Calendar className="w-4 h-4 text-blue-600" />
-              <span>Meeting Event</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenCreate({ eventType: 'booking', durationMinutes: 30 });
-                setCreateDropdownOpen(false);
-              }}
-              className="w-full text-left px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 text-slate-700 dark:text-slate-200 font-medium"
-            >
-              <Clock className="w-4 h-4 text-emerald-600" />
-              <span>30 Min Session</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenCreate({ eventType: 'focus', durationMinutes: 60 });
-                setCreateDropdownOpen(false);
-              }}
-              className="w-full text-left px-4 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 text-slate-700 dark:text-slate-200 font-medium"
-            >
-              <Sparkles className="w-4 h-4 text-violet-600" />
-              <span>Focus Time</span>
-            </button>
+          <div className="absolute left-0 mt-2 w-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl py-2 z-50 animate-fadeIn text-xs divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="py-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCreate({ eventType: 'meeting' });
+                  setCreateDropdownOpen(false);
+                }}
+                className="w-full text-left px-4 py-2 hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center gap-3 text-slate-800 dark:text-slate-100 font-semibold group transition"
+              >
+                <div className="w-6 h-6 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                  <Video className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-white">1. Meeting</p>
+                  <p className="text-[10px] text-slate-400 font-normal">Video or room meeting</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCreate({ eventType: 'goal' });
+                  setCreateDropdownOpen(false);
+                }}
+                className="w-full text-left px-4 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-3 text-slate-800 dark:text-slate-100 font-semibold group transition"
+              >
+                <div className="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Target className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-white">2. Goal</p>
+                  <p className="text-[10px] text-slate-400 font-normal">Exercise, study, habit</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCreate({ eventType: 'task' });
+                  setCreateDropdownOpen(false);
+                }}
+                className="w-full text-left px-4 py-2 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-3 text-slate-800 dark:text-slate-100 font-semibold group transition"
+              >
+                <div className="w-6 h-6 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                  <CheckSquare className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-white">3. Task</p>
+                  <p className="text-[10px] text-slate-400 font-normal">To-do item with priority</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCreate({ eventType: 'event' });
+                  setCreateDropdownOpen(false);
+                }}
+                className="w-full text-left px-4 py-2 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-3 text-slate-800 dark:text-slate-100 font-semibold group transition"
+              >
+                <div className="w-6 h-6 rounded-lg bg-amber-100 dark:bg-amber-950 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                  <CalendarDays className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-white">4. Event</p>
+                  <p className="text-[10px] text-slate-400 font-normal">Standard calendar event</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenCreate({ eventType: 'focus' });
+                  setCreateDropdownOpen(false);
+                }}
+                className="w-full text-left px-4 py-2 hover:bg-purple-50 dark:hover:bg-purple-950/40 flex items-center gap-3 text-slate-800 dark:text-slate-100 font-semibold group transition"
+              >
+                <div className="w-6 h-6 rounded-lg bg-purple-100 dark:bg-purple-950 text-purple-600 dark:text-purple-400 flex items-center justify-center">
+                  <Moon className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-white">5. Focus Time / Busy</p>
+                  <p className="text-[10px] text-slate-400 font-normal">Block study, coding, rest</p>
+                </div>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -355,6 +430,8 @@ export const CalendarSidebar = ({
               <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl z-50 py-1 divide-y divide-slate-100 dark:divide-slate-800">
                 {peopleLoading ? (
                   <p className="p-3 text-[11px] text-slate-400 text-center">Searching registered users...</p>
+                ) : peopleError ? (
+                  <p className="p-3 text-[11px] text-rose-500 text-center">{peopleError}</p>
                 ) : peopleResults.length === 0 ? (
                   <p className="p-3 text-[11px] text-slate-400 text-center">No registered users found</p>
                 ) : (
@@ -436,6 +513,64 @@ export const CalendarSidebar = ({
         )}
       </div>
 
+      {/* 4.5. My Calendars / Type Filters */}
+      <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <div
+          onClick={() => setCalendarsCollapsed(!calendarsCollapsed)}
+          className="flex items-center justify-between cursor-pointer group"
+        >
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+            My calendars
+          </span>
+          {calendarsCollapsed ? (
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          ) : (
+            <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+          )}
+        </div>
+
+        {!calendarsCollapsed && (
+          <div className="space-y-1.5 pt-0.5 text-xs">
+            {CALENDAR_TYPES.map((t) => {
+              const IconComp = t.icon;
+              const isChecked = typeFilters[t.id] !== false;
+              return (
+                <label
+                  key={t.id}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/60 cursor-pointer transition select-none group"
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => onToggleTypeFilter && onToggleTypeFilter(t.id)}
+                    className="sr-only"
+                  />
+                  <div
+                    className="w-4 h-4 rounded flex items-center justify-center transition border"
+                    style={{
+                      backgroundColor: isChecked ? t.color : 'transparent',
+                      borderColor: t.color,
+                    }}
+                  >
+                    {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
+                  </div>
+                  <IconComp className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300 shrink-0" />
+                  <span
+                    className={`font-medium truncate ${
+                      isChecked
+                        ? 'text-slate-800 dark:text-slate-200'
+                        : 'text-slate-400 dark:text-slate-500 line-through'
+                    }`}
+                  >
+                    {t.label}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* 5. Time Insights Section */}
       <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
         <div
@@ -470,3 +605,4 @@ export const CalendarSidebar = ({
     </aside>
   );
 };
+

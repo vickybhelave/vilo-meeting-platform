@@ -64,12 +64,12 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
     if (path.includes('/history')) return 'Meeting History';
     if (path.includes('/invitations')) return 'Invitations';
     if (path.includes('/settings')) return 'Preferences & Settings';
-    return 'Workspace Dashboard';
+    // return 'Workspace Dashboard';
   };
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0c0e14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 transition-colors h-16">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
+      <div className={`${location.pathname.startsWith('/calendar') ? 'w-full' : 'max-w-7xl mx-auto'} px-4 sm:px-6 h-full flex items-center justify-between gap-4`}>
         {/* Brand & Breadcrumb */}
         <div className="flex items-center gap-4 sm:gap-6 min-w-0">
           <Link

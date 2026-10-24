@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import backendApp from './backend/src/app.js';
 import { connectDB } from './backend/src/config/db.js';
 import { initFirebaseAdmin } from './backend/src/config/firebase.js';
+import { validateEnvironment } from './backend/src/config/env.js';
 import { initializeSockets } from './backend/src/sockets/index.js';
 import { checkStartingSoonMeetings } from './backend/src/services/notificationService.js';
 
@@ -16,9 +17,22 @@ const PORT = process.env.PORT || 3000;
 async function startServer() {
   console.log('[MeetFlow] Starting Real-Time Meeting Platform with WebRTC & Socket.IO...');
 
+  // Validate environment variables
+  validateEnvironment();
+
   // Initialize Firebase Admin SDK & connect database
   initFirebaseAdmin();
   await connectDB();
+
+  // Idempotently backfill & sync user directory
+  try {
+    const { migrateAndSyncUsers } = await import('./backend/src/utils/migrateUsers.js');
+    migrateAndSyncUsers().catch((err) => {
+      console.warn('[User Migration] Startup sync note:', err.message);
+    });
+  } catch (migErr) {
+    console.warn('[User Migration] Module load note:', migErr.message);
+  }
 
   const app = express();
 

@@ -4,7 +4,7 @@ import {
   signInWithGoogle,
   signOutFromFirebase,
   onAuthStateChanged,
-} from '../services/firebase.js';
+} from '../firebase.js';
 import { authService } from '../services/authService.js';
 import { STORAGE_KEYS } from '../utils/constants.js';
 
@@ -15,6 +15,45 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(null);
+  const [isProfileSynced, setIsProfileSynced] = useState(false);
+
+  /**
+   * Idempotently sync user profile with backend with retry backoff
+   */
+  const syncWithBackend = useCallback(async (idToken, profile, maxRetries = 3) => {
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        const syncResult = await authService.loginWithGoogleToken(idToken, profile);
+        const rawUser = syncResult?.user || syncResult?.data?.user || syncResult;
+        if (rawUser && (rawUser.email || rawUser.firebaseUid)) {
+          const photo = rawUser.profilePhoto || rawUser.photoURL || rawUser.photo || profile.profilePhoto || '';
+          const syncedUser = {
+            ...rawUser,
+            profilePhoto: photo,
+            photoURL: photo,
+            photo,
+          };
+          localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
+          localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(syncedUser));
+          setUser(syncedUser);
+          setToken(idToken);
+          setIsProfileSynced(true);
+          return syncedUser;
+        }
+      } catch (err) {
+        lastError = err;
+        console.warn(`[Profile Sync] Attempt ${attempt}/${maxRetries} failed:`, err.message || err);
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, attempt * 1000));
+        }
+      }
+    }
+
+    // Fallback if all retries fail: do not lock user out, but flag unsynced
+    setIsProfileSynced(false);
+    return null;
+  }, []);
 
   // Synchronize directly with Firebase Auth state
   useEffect(() => {
@@ -27,58 +66,36 @@ export const AuthProvider = ({ children }) => {
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
+        const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
+        const clientProfile = {
+          uid: firebaseUser.uid,
+          firebaseUid: firebaseUser.uid,
+          name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
+          email: firebaseUser.email?.toLowerCase().trim(),
+          profilePhoto: photo,
+          photoURL: photo,
+          photo,
+        };
+
         try {
           const idToken = await firebaseUser.getIdToken();
-          const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
-          const clientProfile = {
-            uid: firebaseUser.uid,
-            firebaseUid: firebaseUser.uid,
-            name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
-            email: firebaseUser.email,
-            profilePhoto: photo,
-            photoURL: photo,
-            photo,
-          };
-
-          // Sync user with backend API
-          const syncResult = await authService.loginWithGoogleToken(idToken, clientProfile);
-          const rawUser = syncResult?.user || syncResult?.data?.user || clientProfile;
-          const userPhoto = rawUser.profilePhoto || rawUser.photoURL || rawUser.photo || photo;
-          const syncedUser = {
-            ...rawUser,
-            profilePhoto: userPhoto,
-            photoURL: userPhoto,
-            photo: userPhoto,
-          };
-
           localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
-          localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(syncedUser));
-
-          setUser(syncedUser);
-          setToken(idToken);
-        } catch (err) {
-          console.warn('Firebase user sync notice:', err);
-          // If backend sync failed, still use verified Firebase client profile
-          const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
-          const clientProfile = {
-            uid: firebaseUser.uid,
-            firebaseUid: firebaseUser.uid,
-            name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
-            email: firebaseUser.email,
-            profilePhoto: photo,
-            photoURL: photo,
-            photo,
-          };
-          const idToken = await firebaseUser.getIdToken();
-          localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
-          localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(clientProfile));
           setUser(clientProfile);
           setToken(idToken);
+
+          // Synchronize profile with backend with retry
+          const synced = await syncWithBackend(idToken, clientProfile, 3);
+          if (synced) {
+            setUser(synced);
+          }
+        } catch (err) {
+          console.warn('[Auth] Token retrieval error:', err);
         }
       } else {
         // No Firebase user is signed in - Dashboard remains strictly locked
         setUser(null);
         setToken(null);
+        setIsProfileSynced(false);
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
         localStorage.removeItem(STORAGE_KEYS.USER_DATA);
       }
@@ -86,7 +103,7 @@ export const AuthProvider = ({ children }) => {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [syncWithBackend]);
 
   /**
    * Handle Google Sign-In:
@@ -102,36 +119,25 @@ export const AuthProvider = ({ children }) => {
 
       // Step 2: Exchange ID token with backend
       const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
-      let syncedUser = {
-        ...firebaseUser,
+      const clientProfile = {
+        uid: firebaseUser.uid,
+        firebaseUid: firebaseUser.uid,
+        name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google User',
+        email: firebaseUser.email?.toLowerCase().trim(),
         profilePhoto: photo,
         photoURL: photo,
         photo,
       };
-      try {
-        const syncResult = await authService.loginWithGoogleToken(idToken, firebaseUser);
-        const rawUser = syncResult?.user || syncResult?.data?.user;
-        if (rawUser) {
-          const userPhoto = rawUser.profilePhoto || rawUser.photoURL || rawUser.photo || photo;
-          syncedUser = {
-            ...rawUser,
-            profilePhoto: userPhoto,
-            photoURL: userPhoto,
-            photo: userPhoto,
-          };
-        }
-      } catch (backendErr) {
-        console.warn('Backend sync warning:', backendErr);
-      }
 
-      // Step 3: Persist session
       localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
-      localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(syncedUser));
-
+      localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(clientProfile));
       setToken(idToken);
-      setUser(syncedUser);
+      setUser(clientProfile);
+
+      // Step 3: Synchronize profile with backend with retry
+      const syncedUser = await syncWithBackend(idToken, clientProfile, 3);
       setLoading(false);
-      return syncedUser;
+      return syncedUser || clientProfile;
     } catch (err) {
       console.error('Google Sign-In failed:', err);
       const errorMsg = typeof err === 'string' ? err : err.message || 'Google Authentication failed';
@@ -139,7 +145,7 @@ export const AuthProvider = ({ children }) => {
       setLoading(false);
       throw new Error(errorMsg);
     }
-  }, []);
+  }, [syncWithBackend]);
 
   const handleLogout = useCallback(async () => {
     setLoading(true);
@@ -190,6 +196,8 @@ export const AuthProvider = ({ children }) => {
     loading,
     authError,
     isAuthenticated: Boolean(user && token),
+    isProfileSynced,
+    syncProfile: syncWithBackend,
     loginWithGoogle: handleGoogleSignIn,
     logout: handleLogout,
     updateProfile,

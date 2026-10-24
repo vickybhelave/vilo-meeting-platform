@@ -1,5 +1,6 @@
 import { verifyFirebaseToken } from '../config/firebase.js';
 import User, { inMemoryUsers } from '../models/User.js';
+import { upsertTrustedUser } from '../services/authService.js';
 import { errorResponse } from '../utils/apiResponse.js';
 import { getDbStatus } from '../config/db.js';
 
@@ -25,19 +26,26 @@ export const protect = async (req, res, next) => {
     const { connected } = getDbStatus();
 
     if (connected) {
-      user = await User.findOne({ firebaseUid: uid });
+      user = await User.findOne({
+        $or: [{ firebaseUid: uid }, { email: (email || '').toLowerCase().trim() }],
+      });
     } else {
-      user = inMemoryUsers.get(uid);
+      for (const u of inMemoryUsers.values()) {
+        if (u.firebaseUid === uid || (email && u.email?.toLowerCase() === email.toLowerCase().trim())) {
+          user = u;
+          break;
+        }
+      }
     }
 
     if (!user) {
-      // User has a valid token but hasn't completed MongoDB profile registration
-      req.firebaseUser = decodedToken;
-      return errorResponse(
-        res,
-        'User account not found in database. Please authenticate through /api/auth/google first.',
-        401
-      );
+      // Auto-provision registered user in directory using trusted Firebase token identity
+      user = await upsertTrustedUser({
+        firebaseUid: uid,
+        email: decodedToken.email,
+        name: decodedToken.name,
+        profilePhoto: decodedToken.picture,
+      });
     }
 
     req.user = user;

@@ -39,9 +39,14 @@ export const meetingService = {
     return res.data?.meeting;
   },
 
-  async cancelMeeting(idOrCode) {
-    const res = await api.patch(`/meetings/${idOrCode}/cancel`);
+  async cancelMeeting(idOrCode, options = {}) {
+    const res = await api.patch(`/meetings/${idOrCode}/cancel`, options);
     return res.data?.meeting;
+  },
+
+  async validateRecurrence(recurrenceData) {
+    const res = await api.post('/meetings/validate-recurrence', recurrenceData);
+    return res.data?.data || res.data;
   },
 
   async getInvitations() {

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, Sparkles, AlertCircle } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
-import { isFirebaseConfigured } from '../services/firebase.js';
+import { isFirebaseConfigured } from '../firebase.js';
 import { ViloLogoMark, ViloWingedWordmark } from '../components/ViloLogo.jsx';
 
 export const LoginPage = () => {

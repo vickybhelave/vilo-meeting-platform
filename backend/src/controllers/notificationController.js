@@ -2,7 +2,8 @@ import {
   getUserNotifications,
   markNotificationAsRead,
   markAllNotificationsAsRead,
-  deleteNotificationRecord,
+  dismissNotificationRecord,
+  savePushSubscription,
 } from '../services/notificationService.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 
@@ -37,11 +38,24 @@ export const markAllRead = async (req, res, next) => {
   }
 };
 
-export const deleteNotification = async (req, res, next) => {
+export const dismissNotification = async (req, res, next) => {
   try {
     const { id } = req.params;
-    await deleteNotificationRecord(id, req.firebaseUid);
-    return successResponse(res, 'Notification deleted successfully');
+    await dismissNotificationRecord(id, req.firebaseUid);
+    return successResponse(res, 'Notification dismissed successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const savePushSubscriptionEndpoint = async (req, res, next) => {
+  try {
+    const { subscription } = req.body;
+    if (!subscription || !subscription.endpoint) {
+      return errorResponse(res, 'Valid push subscription object required', 400);
+    }
+    await savePushSubscription(req.firebaseUid, subscription);
+    return successResponse(res, 'Push subscription registered successfully');
   } catch (error) {
     next(error);
   }
