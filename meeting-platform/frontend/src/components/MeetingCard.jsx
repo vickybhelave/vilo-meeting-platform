@@ -29,6 +29,7 @@ export const MeetingCard = ({
   const isHost = meeting.hostId === currentUser?.firebaseUid;
   const isCancelled = meeting.status === 'cancelled';
   const isCompleted = isRecent || meeting.status === 'completed';
+  const isMissed = Boolean(meeting.isMissed);
 
   const handleCopyCode = (e) => {
     e.stopPropagation();
@@ -48,7 +49,9 @@ export const MeetingCard = ({
   return (
     <div
       className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 transition-all duration-200 flex flex-col justify-between group shadow-sm hover:shadow-lg hover:shadow-indigo-500/5 ${
-        isToday && !isCancelled && !isCompleted
+        isMissed
+          ? 'border-rose-200/80 dark:border-rose-900/50 bg-rose-50/15 dark:bg-rose-950/10'
+          : isToday && !isCancelled && !isCompleted
           ? 'border-indigo-500/60 dark:border-indigo-500/40 ring-1 ring-indigo-500/20'
           : isCancelled
           ? 'border-rose-200 dark:border-rose-950 opacity-70'
@@ -61,7 +64,9 @@ export const MeetingCard = ({
           <div className="flex items-center gap-3 min-w-0">
             <div
               className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold shrink-0 ${
-                isCancelled
+                isMissed
+                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-500'
+                  : isCancelled
                   ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-500'
                   : isToday && !isCompleted
                   ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
@@ -88,20 +93,37 @@ export const MeetingCard = ({
             </div>
           </div>
 
-          {/* Status Badge */}
-          <span
-            className={`text-[11px] px-2.5 py-1 rounded-full font-semibold capitalize shrink-0 ${
-              isCancelled
-                ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900'
-                : isToday && !isCompleted
-                ? 'bg-indigo-50 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 animate-pulse'
-                : isCompleted
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60'
-            }`}
-          >
-            {isCancelled ? 'Cancelled' : isToday && !isCompleted ? "Today" : isCompleted ? 'Completed' : 'Upcoming'}
-          </span>
+          {/* Status Indicator */}
+          <div className="flex items-center gap-1.5 shrink-0 text-xs font-semibold">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isMissed
+                  ? 'bg-rose-500'
+                  : isCancelled
+                  ? 'bg-rose-500'
+                  : isToday && !isCompleted
+                  ? 'bg-indigo-600 animate-pulse'
+                  : isCompleted
+                  ? 'bg-slate-400'
+                  : 'bg-emerald-500'
+              }`}
+            />
+            <span
+              className={
+                isMissed
+                  ? 'text-rose-600 dark:text-rose-400 font-bold'
+                  : isCancelled
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : isToday && !isCompleted
+                  ? 'text-indigo-600 dark:text-indigo-400'
+                  : isCompleted
+                  ? 'text-slate-500'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }
+            >
+              {isMissed ? 'Missed' : isCancelled ? 'Cancelled' : isToday && !isCompleted ? 'Today' : isCompleted ? 'Completed' : 'Upcoming'}
+            </span>
+          </div>
         </div>
 
         {meeting.description && (

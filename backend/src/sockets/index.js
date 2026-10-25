@@ -15,10 +15,12 @@ import {
 import {
   createPoll,
   getPollsForMeeting,
+  findPollById,
   castVote,
   updatePollStatus,
   togglePollLiveResults,
   deletePoll,
+  checkAndExpirePolls,
 } from '../services/pollService.js';
 
 // Heartbeat configuration
@@ -168,6 +170,23 @@ export const initializeSockets = (io) => {
 
   setNotificationSocketIO(io);
   logger.info('Initializing Advanced WebRTC & Real-Time Meeting Sockets with Heartbeat Presence...');
+
+  // Server-side active poll duration deadline checker (every 2.5s)
+  setInterval(async () => {
+    try {
+      const expiredPolls = await checkAndExpirePolls();
+      if (Array.isArray(expiredPolls) && expiredPolls.length > 0) {
+        for (const expiredPoll of expiredPolls) {
+          const mid = expiredPoll.meetingId;
+          logger.info(`[Socket] Poll ${expiredPoll.pollId} duration expired. Broadcasting closed state to meeting_${mid}.`);
+          io.in(`meeting_${mid}`).emit('poll:closed', { meetingId: mid, poll: expiredPoll });
+          io.in(`meeting_${mid}`).emit('poll:updated', { meetingId: mid, poll: expiredPoll });
+        }
+      }
+    } catch (err) {
+      // background safety
+    }
+  }, 2500);
 
   // Helper to broadcast live participant count to both pre-join subscribers and live meeting attendees
   const broadcastMeetingPresence = (canonicalId) => {
@@ -360,6 +379,7 @@ export const initializeSockets = (io) => {
           coHosts: coHostsSet,
           isLocked: Boolean(meeting?.isLocked),
           screenShareAllowed: meeting?.settings?.participantScreenShare !== false,
+          chatAllowed: meeting?.settings?.chatEnabled !== false,
           waitingRoomEnabled: Boolean(meeting?.settings?.waitingRoom),
           removedUserIds: new Set(),
           rejectedUserIds: new Set(),
@@ -643,19 +663,6 @@ export const initializeSockets = (io) => {
 
       logger.info(`User ${participantData.name} (${role}) joined live room ${canonicalId}. Total live: ${roomState.participants.size}`);
 
-      // Notify host of participant joined
-      if (meeting?.hostId && meeting.hostId !== userId) {
-        createNotification({
-          userId: meeting.hostId,
-          userEmail: meeting.hostEmail,
-          type: 'participant_joined',
-          title: 'Participant Joined',
-          message: `${participantData.name} joined "${meeting?.title || 'Meeting'}".`,
-          meetingId: canonicalId,
-          meetingTitle: meeting?.title || 'Meeting',
-          actor: participantData,
-        });
-      }
 
       // Notify joining socket of live state including assigned sessionId and heartbeat interval
       sock.emit('admitted-to-meeting', {
@@ -665,6 +672,7 @@ export const initializeSockets = (io) => {
         isLocked: roomState.isLocked,
         waitingRoomEnabled: roomState.waitingRoomEnabled,
         screenShareAllowed: roomState.screenShareAllowed,
+        chatAllowed: roomState.chatAllowed !== false,
         participants: existingUsers,
         heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
       });
@@ -679,9 +687,8 @@ export const initializeSockets = (io) => {
         timestamp: nowTs,
       };
 
-      // Broadcast user-joined and participant:joined to all other live attendees
+      // Broadcast user-joined to all other live attendees
       sock.to(roomKey).emit('user-joined', joinPayload);
-      sock.to(roomKey).emit('participant:joined', joinPayload);
 
       // If host or co-host, provide initial waiting list
       if (canModerate(role)) {
@@ -1102,6 +1109,22 @@ export const initializeSockets = (io) => {
 
       const roomState = activeMeetingRooms.get(mid);
       const sender = roomState?.participants?.get(socket.id);
+
+      // Feature: Host-Controlled Live Meeting Chat
+      // If chat is disabled (roomState.chatAllowed === false), ONLY the meeting host can send chat messages.
+      if (roomState && roomState.chatAllowed === false) {
+        const isHost = sender ? isHostRole(sender.role) : false;
+        if (!isHost) {
+          socket.emit('chat-error', {
+            message: 'Chat has been disabled by the host. Only the host can send messages.',
+          });
+          if (typeof callback === 'function') {
+            callback({ error: 'Chat has been disabled by the host. Only the host can send messages.' });
+          }
+          return;
+        }
+      }
+
       const senderName = sender?.name || rawMsg.senderName || 'Participant';
       const senderPhoto = sender?.profilePhoto || rawMsg.senderPhoto || '';
       const senderUserId = sender?.userId || '';
@@ -1431,6 +1454,59 @@ export const initializeSockets = (io) => {
       io.in(`meeting_${mid}`).emit('screen-share-permission-changed', { allowed });
     });
 
+    // Toggle Chat Permission (HOST ONLY)
+    socket.on('toggle-chat-permission', async ({ meetingId, allowed }, callback) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) {
+        if (typeof callback === 'function') callback({ error: 'Meeting room not found' });
+        return;
+      }
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !isHostRole(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only the meeting host can adjust chat permissions.' });
+        if (typeof callback === 'function') callback({ error: 'Only the meeting host can adjust chat permissions' });
+        return;
+      }
+
+      const isAllowed = Boolean(allowed);
+      roomState.chatAllowed = isAllowed;
+
+      // Persist in MongoDB & memory for reconnecting users
+      const { connected } = getDbStatus();
+      if (connected) {
+        try {
+          await Meeting.findOneAndUpdate(
+            { $or: [{ meetingId: mid }, { meetingCode: mid }] },
+            { $set: { 'settings.chatEnabled': isAllowed } }
+          );
+        } catch (e) {
+          logger.warn(`[Moderation] Error saving chatEnabled in DB: ${e.message}`);
+        }
+      } else {
+        const memM = inMemoryMeetings.find(
+          (m) => m.meetingId === mid || m.meetingCode === mid || String(m._id) === mid
+        );
+        if (memM) {
+          if (!memM.settings) memM.settings = {};
+          memM.settings.chatEnabled = isAllowed;
+        }
+      }
+
+      // Broadcast immediately to every connected participant in this meeting room
+      io.in(`meeting_${mid}`).emit('chat-permission-changed', {
+        allowed: isAllowed,
+        chatAllowed: isAllowed,
+        updatedBy: {
+          userId: caller.userId,
+          name: caller.name,
+        },
+      });
+
+      if (typeof callback === 'function') callback({ success: true, chatAllowed: isAllowed });
+    });
+
     // Toggle Waiting Room at runtime (HOST ONLY)
     socket.on('toggle-waiting-room', async ({ meetingId, enabled }) => {
       const mid = meetingId || currentMeetingId;
@@ -1529,7 +1605,7 @@ export const initializeSockets = (io) => {
     });
 
     // Live Captions Streaming
-    socket.on('caption:send', ({ meetingId, text, language, speakerName }) => {
+    socket.on('caption:send', ({ meetingId, text, language, speakerName, isFinal }) => {
       const mid = meetingId || currentMeetingId;
       if (!text || typeof text !== 'string' || !text.trim()) return;
 
@@ -1543,6 +1619,7 @@ export const initializeSockets = (io) => {
         speakerName: name,
         text: text.trim().slice(0, 500),
         language: language || 'en-US',
+        isFinal: isFinal !== undefined ? Boolean(isFinal) : true,
         timestamp: Date.now(),
       });
     });
@@ -1733,31 +1810,64 @@ export const initializeSockets = (io) => {
 
     // End Meeting for Everyone (HOST ONLY)
     socket.on('end-meeting-for-all', async ({ meetingId }) => {
-      const mid = meetingId || currentMeetingId;
-      const roomState = activeMeetingRooms.get(mid);
-      if (!roomState) return;
+      try {
+        const { meeting, canonicalId } = await resolveCanonicalMeeting(meetingId || currentMeetingId);
+        const mid = canonicalId || meetingId || currentMeetingId;
+        if (!mid) return;
 
-      const caller = roomState.participants.get(socket.id);
-      if (!caller || !isHostRole(caller.role)) {
-        socket.emit('moderation-error', { message: 'Only the host can end the meeting for everyone.' });
-        return;
+        let roomState = activeMeetingRooms.get(mid);
+        if (!roomState && meetingId) roomState = activeMeetingRooms.get(meetingId);
+        if (!roomState && currentMeetingId) roomState = activeMeetingRooms.get(currentMeetingId);
+
+        const caller = roomState?.participants?.get(socket.id) || currentUserData;
+        const isHost =
+          (caller && isHostRole(caller.role)) ||
+          (meeting && (currentUserData?.userId === meeting.hostId || socket.handshake?.auth?.userId === meeting.hostId));
+
+        if (!isHost) {
+          socket.emit('moderation-error', { message: 'Only the host can end the meeting for everyone.' });
+          return;
+        }
+
+        // Mark completed in MongoDB
+        const { connected } = getDbStatus();
+        if (connected) {
+          await Meeting.findOneAndUpdate(
+            { $or: [{ meetingId: mid }, { meetingCode: mid }, { meetingId: canonicalId }] },
+            { $set: { status: 'completed' } }
+          );
+        }
+
+        // Broadcast meeting ended event to everyone in the room across all key variants
+        io.in(`meeting_${mid}`).emit('meeting-ended-by-host');
+        if (canonicalId && canonicalId !== mid) {
+          io.in(`meeting_${canonicalId}`).emit('meeting-ended-by-host');
+        }
+        if (meetingId && meetingId !== mid && meetingId !== canonicalId) {
+          io.in(`meeting_${meetingId}`).emit('meeting-ended-by-host');
+        }
+
+        // Also emit directly to every participant socket in roomState to guarantee delivery
+        if (roomState && roomState.participants) {
+          roomState.participants.forEach((_, pSockId) => {
+            const pSock = io.sockets.sockets.get(pSockId);
+            if (pSock && pSock.id !== socket.id) {
+              pSock.emit('meeting-ended-by-host');
+            }
+          });
+        }
+
+        // Notify caller socket
+        socket.emit('meeting-ended-by-host');
+
+        // Clean up room state
+        activeMeetingRooms.delete(mid);
+        if (canonicalId) activeMeetingRooms.delete(canonicalId);
+        if (meetingId) activeMeetingRooms.delete(meetingId);
+        broadcastMeetingPresence(mid);
+      } catch (err) {
+        logger.error('[Socket] end-meeting-for-all error:', err.message);
       }
-
-      // Mark completed in MongoDB
-      const { connected } = getDbStatus();
-      if (connected) {
-        await Meeting.findOneAndUpdate(
-          { $or: [{ meetingId: mid }, { meetingCode: mid }] },
-          { $set: { status: 'completed' } }
-        );
-      }
-
-      // Broadcast meeting ended event to everyone in the room
-      io.in(`meeting_${mid}`).emit('meeting-ended-by-host');
-
-      // Clean up room state
-      activeMeetingRooms.delete(mid);
-      broadcastMeetingPresence(mid);
     });
 
     /**
@@ -1798,6 +1908,8 @@ export const initializeSockets = (io) => {
           isAnonymous = false,
           showResultsLive = true,
           allowChangeVote = false,
+          closingMode = 'manual',
+          durationMinutes = null,
           status = 'active',
         } = data || {};
 
@@ -1821,6 +1933,8 @@ export const initializeSockets = (io) => {
           isAnonymous,
           showResultsLive,
           allowChangeVote,
+          closingMode,
+          durationMinutes,
           status: status || 'active',
           createdBy: {
             userId: caller.userId || socket.id,
@@ -1874,6 +1988,7 @@ export const initializeSockets = (io) => {
         });
 
         // Broadcast updated poll metrics in real-time to everyone in the room
+        // NOTE: result.poll is sanitized without user-specific voting state
         io.in(`meeting_${mid}`).emit('poll:updated', {
           meetingId: mid,
           pollId,
@@ -1882,13 +1997,13 @@ export const initializeSockets = (io) => {
           options: result.poll.options,
         });
 
-        // Send voter-specific confirmation to voter
+        // Send voter-specific confirmation exclusively to the voter socket
         socket.emit('poll:vote-confirmed', {
           meetingId: mid,
           pollId,
           voterId,
           optionIds: result.optionIds,
-          poll: result.poll,
+          poll: result.voterPoll || result.poll,
         });
 
         if (typeof callback === 'function') callback({ success: true, ...result });
@@ -1919,6 +2034,10 @@ export const initializeSockets = (io) => {
           pollId,
           status: 'active',
           actorId: caller.userId,
+          actorData: {
+            name: caller.name || 'Host',
+            role: caller.role || 'HOST',
+          },
         });
 
         io.in(`meeting_${mid}`).emit('poll:launched', { meetingId: mid, poll: updatedPoll });
@@ -1941,8 +2060,19 @@ export const initializeSockets = (io) => {
         const roomState = activeMeetingRooms.get(mid);
         const caller = roomState?.participants?.get(socket.id) || currentUserData;
 
-        if (!caller || !canModerate(caller.role)) {
-          const errMsg = 'Only hosts and co-hosts can close polls.';
+        const poll = await findPollById(pollId, mid);
+        if (!poll) {
+          const errMsg = 'Poll not found.';
+          socket.emit('poll:error', { message: errMsg, pollId });
+          if (typeof callback === 'function') callback({ error: errMsg });
+          return;
+        }
+
+        const isCreator = caller?.userId && poll.createdBy?.userId === caller.userId;
+        const isMod = caller && canModerate(caller.role);
+
+        if (!isMod && !isCreator) {
+          const errMsg = 'Only the poll creator or meeting hosts can close this poll.';
           socket.emit('moderation-error', { message: errMsg });
           if (typeof callback === 'function') callback({ error: errMsg });
           return;
@@ -1952,7 +2082,11 @@ export const initializeSockets = (io) => {
           meetingId: mid,
           pollId,
           status: 'closed',
-          actorId: caller.userId,
+          actorId: caller?.userId || socket.id,
+          actorData: {
+            name: caller?.name || 'Host',
+            role: caller?.role || 'HOST',
+          },
         });
 
         io.in(`meeting_${mid}`).emit('poll:closed', { meetingId: mid, poll: updatedPoll });

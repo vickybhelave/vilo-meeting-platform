@@ -93,6 +93,19 @@ export const formatPollForClient = (pollDoc, currentUserId = null, isHostOrCoHos
     }));
   }
 
+  // Check if poll has expired
+  const isExpired = Boolean(poll.expiresAt && new Date(poll.expiresAt).getTime() <= Date.now());
+  const effectiveStatus = poll.status === 'active' && isExpired ? 'closed' : (poll.status || 'active');
+
+  // Calculate remaining seconds if active and duration set
+  let remainingSeconds = null;
+  if (poll.status === 'active' && poll.expiresAt) {
+    const diff = Math.floor((new Date(poll.expiresAt).getTime() - Date.now()) / 1000);
+    remainingSeconds = Math.max(0, diff);
+  } else if (effectiveStatus === 'closed' && poll.expiresAt) {
+    remainingSeconds = 0;
+  }
+
   return {
     pollId: poll.pollId,
     meetingId: poll.meetingId,
@@ -104,8 +117,14 @@ export const formatPollForClient = (pollDoc, currentUserId = null, isHostOrCoHos
     isAnonymous: Boolean(poll.isAnonymous),
     showResultsLive: Boolean(poll.showResultsLive),
     allowChangeVote: Boolean(poll.allowChangeVote),
-    status: poll.status || 'active',
+    closingMode: poll.closingMode || 'manual',
+    durationMinutes: poll.durationMinutes !== undefined ? poll.durationMinutes : null,
+    expiresAt: poll.expiresAt || null,
+    remainingSeconds,
+    isExpired,
+    status: effectiveStatus,
     createdBy: poll.createdBy,
+    closedBy: poll.closedBy || null,
     totalVoters,
     totalVotesCast,
     hasVoted: Boolean(userVote),
@@ -119,6 +138,64 @@ export const formatPollForClient = (pollDoc, currentUserId = null, isHostOrCoHos
 };
 
 /**
+ * Automatically expire and close polls whose deadline has passed
+ */
+export const checkAndExpirePolls = async (meetingId = null) => {
+  const now = new Date();
+  const { connected } = getDbStatus();
+  const expiredPolls = [];
+
+  // In-memory check
+  for (const poll of inMemoryPolls) {
+    if (poll.status === 'active' && poll.expiresAt && new Date(poll.expiresAt) <= now) {
+      if (!meetingId || poll.meetingId === meetingId) {
+        poll.status = 'closed';
+        poll.closedAt = poll.expiresAt || now;
+        poll.closedBy = {
+          userId: 'system',
+          name: 'System (Timer Expired)',
+          role: 'SYSTEM',
+        };
+        poll.updatedAt = now;
+        expiredPolls.push(poll);
+      }
+    }
+  }
+
+  // MongoDB check
+  if (connected) {
+    try {
+      const query = {
+        status: 'active',
+        expiresAt: { $ne: null, $lte: now },
+      };
+      if (meetingId) {
+        query.meetingId = meetingId;
+      }
+      const dbExpired = await Poll.find(query);
+      for (const p of dbExpired) {
+        p.status = 'closed';
+        p.closedAt = p.expiresAt || now;
+        p.closedBy = {
+          userId: 'system',
+          name: 'System (Timer Expired)',
+          role: 'SYSTEM',
+        };
+        p.updatedAt = now;
+        await p.save();
+        if (!expiredPolls.some((ep) => ep.pollId === p.pollId)) {
+          expiredPolls.push(p.toObject());
+        }
+      }
+    } catch (err) {
+      logger.warn('[Poll Service] Error checking expired polls in MongoDB:', err.message);
+    }
+  }
+
+  return expiredPolls.map((p) => formatPollForClient(p, null, true));
+};
+
+/**
  * 1. Create a new Poll
  */
 export const createPoll = async ({
@@ -129,6 +206,8 @@ export const createPoll = async ({
   isAnonymous = false,
   showResultsLive = true,
   allowChangeVote = false,
+  closingMode = 'manual',
+  durationMinutes = null,
   status = 'active',
   createdBy,
 }) => {
@@ -154,6 +233,14 @@ export const createPoll = async ({
     throw new Error('At least 2 non-empty options are required');
   }
 
+  let calculatedExpiresAt = null;
+  const numDuration = Number(durationMinutes);
+  const isDurationMode = closingMode === 'duration' && !isNaN(numDuration) && numDuration > 0;
+
+  if (isDurationMode && status === 'active') {
+    calculatedExpiresAt = new Date(Date.now() + numDuration * 60 * 1000);
+  }
+
   const pollId = generatePollId();
   const pollData = {
     pollId,
@@ -164,6 +251,9 @@ export const createPoll = async ({
     isAnonymous: Boolean(isAnonymous),
     showResultsLive: Boolean(showResultsLive),
     allowChangeVote: Boolean(allowChangeVote),
+    closingMode: isDurationMode ? 'duration' : 'manual',
+    durationMinutes: isDurationMode ? numDuration : null,
+    expiresAt: calculatedExpiresAt,
     status: ['draft', 'active', 'closed'].includes(status) ? status : 'active',
     createdBy: {
       userId: createdBy?.userId || 'host',
@@ -202,6 +292,13 @@ export const getPollsForMeeting = async (meetingId, currentUserId = null, isHost
   const alternateId = targetMeetingId.startsWith('meet-')
     ? targetMeetingId.slice(5)
     : `meet-${targetMeetingId}`;
+
+  // Automatically check & expire overdue polls before fetching
+  try {
+    await checkAndExpirePolls(targetMeetingId);
+  } catch (err) {
+    logger.warn('[Poll Service] Expire check warning:', err.message);
+  }
 
   const { connected } = getDbStatus();
   let rawPolls = [];
@@ -276,6 +373,19 @@ export const castVote = async ({
     throw new Error('Poll not found');
   }
 
+  // Deadline check: If deadline passed, auto-close the poll!
+  if (poll.status === 'active' && poll.expiresAt && new Date() >= new Date(poll.expiresAt)) {
+    poll.status = 'closed';
+    poll.closedAt = poll.expiresAt || new Date();
+    poll.updatedAt = new Date();
+    if (connected && typeof poll.save === 'function') {
+      await poll.save();
+      const memIdx = inMemoryPolls.findIndex((p) => p.pollId === pollId);
+      if (memIdx !== -1) inMemoryPolls[memIdx] = poll.toObject();
+    }
+    throw new Error('This poll duration has expired and voting is now closed');
+  }
+
   if (poll.status !== 'active') {
     throw new Error('This poll is closed and no longer accepting votes');
   }
@@ -339,6 +449,8 @@ export const castVote = async ({
 
   poll.totalVoters = votesList.length;
   poll.votes = votesList;
+  // Submitting a vote MUST keep the poll open and active!
+  poll.status = 'active';
   poll.updatedAt = new Date();
 
   if (connected && typeof poll.save === 'function') {
@@ -353,7 +465,11 @@ export const castVote = async ({
   }
 
   return {
-    poll: formatPollForClient(poll, voterId, false),
+    // Broadcast poll: currentUserId = null so no personal voting state is leaked to other participants!
+    poll: formatPollForClient(poll, null, false),
+    // Voter's own personal poll confirmation:
+    voterPoll: formatPollForClient(poll, voterId, false),
+    // Host view with vote details:
     updatedPollForHost: formatPollForClient(poll, voterId, true),
     voterId,
     optionIds: chosenValidIds,
@@ -363,7 +479,7 @@ export const castVote = async ({
 /**
  * 5. Update Poll Status (launch, close)
  */
-export const updatePollStatus = async ({ meetingId, pollId, status, actorId }) => {
+export const updatePollStatus = async ({ meetingId, pollId, status, actorId, actorData = null }) => {
   if (!['draft', 'active', 'closed'].includes(status)) {
     throw new Error('Invalid status. Allowed: draft, active, closed');
   }
@@ -382,9 +498,33 @@ export const updatePollStatus = async ({ meetingId, pollId, status, actorId }) =
     throw new Error('Poll not found');
   }
 
+  // Permission check: only creator or authorized moderator can change status
+  if (actorId) {
+    const isCreator = poll.createdBy?.userId === actorId;
+    const isMod =
+      actorData?.role === 'HOST' ||
+      actorData?.role === 'CO_HOST' ||
+      actorData?.role === 'host' ||
+      actorData?.role === 'co-host';
+
+    if (!isCreator && !isMod) {
+      throw new Error('Only the poll creator or an authorized meeting host can close or launch this poll');
+    }
+  }
+
   poll.status = status;
-  if (status === 'closed') {
+  if (status === 'active') {
+    // If launched and duration is configured, set or refresh expiresAt from launch time!
+    if (poll.closingMode === 'duration' && poll.durationMinutes > 0) {
+      poll.expiresAt = new Date(Date.now() + poll.durationMinutes * 60 * 1000);
+    }
+  } else if (status === 'closed') {
     poll.closedAt = new Date();
+    poll.closedBy = {
+      userId: actorId || 'host',
+      name: actorData?.name || 'Host',
+      role: actorData?.role || 'HOST',
+    };
   }
   poll.updatedAt = new Date();
 

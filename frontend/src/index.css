@@ -112,3 +112,22 @@
     animation-duration: 2s !important;
   }
 }
+
+/* ========================================================
+ * VILO 3-SECOND SPLASH SCREEN PROGRESS LINE
+ * Smooth 0% to 100% horizontal loading line over 3 seconds
+ * ======================================================== */
+@keyframes viloSplashProgress {
+  0% {
+    width: 0%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+.animate-splash-progress {
+  animation: viloSplashProgress 3s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
+  will-change: width;
+}
+

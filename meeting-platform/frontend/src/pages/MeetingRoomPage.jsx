@@ -188,6 +188,8 @@ export const MeetingRoomPage = () => {
     removeCoHost,
     lockMeeting,
     toggleScreenSharePermission,
+    chatAllowed,
+    toggleChatPermission,
     endMeetingForAll,
     lowerParticipantHand,
     lowerAllHands,
@@ -383,7 +385,7 @@ export const MeetingRoomPage = () => {
     } else {
       setCaptionsEnabled(true);
       startTranscription(captionLanguage, (text, isFinal, lang) => {
-        sendLiveCaption(text, lang);
+        sendLiveCaption(text, lang, isFinal);
       });
     }
   };
@@ -393,7 +395,7 @@ export const MeetingRoomPage = () => {
     if (captionsEnabled) {
       stopTranscription();
       startTranscription(newLang, (text, isFinal, lang) => {
-        sendLiveCaption(text, lang);
+        sendLiveCaption(text, lang, isFinal);
       });
     }
   };
@@ -634,8 +636,11 @@ export const MeetingRoomPage = () => {
     } catch (e) {
       console.warn('Meeting end record notice:', e);
     }
+    soundService.playMeetingEndedSound('ended_' + (meeting?.meetingId || meetingId));
     endMeetingForAll();
-    navigate('/history');
+    setTimeout(() => {
+      navigate('/history');
+    }, 1200);
   };
 
   const handleCopyLink = () => {
@@ -1443,6 +1448,9 @@ export const MeetingRoomPage = () => {
           onSendMessage={sendChatMessage}
           currentUser={{ name: displayName, profilePhoto: user?.profilePhoto, firebaseUid: user?.firebaseUid }}
           remoteParticipants={remoteParticipants}
+          chatAllowed={chatAllowed}
+          onToggleChatPermission={toggleChatPermission}
+          isHost={isHost}
         />
 
         {/* In-Meeting Participants Drawer */}
@@ -1455,6 +1463,8 @@ export const MeetingRoomPage = () => {
           waitingParticipants={waitingParticipants}
           isMeetingLocked={isMeetingLocked}
           screenShareAllowed={screenShareAllowed}
+          chatAllowed={chatAllowed}
+          onToggleChatPermission={toggleChatPermission}
           waitingRoomEnabled={waitingRoomEnabled}
           onToggleWaitingRoom={toggleWaitingRoom}
           onTransferHost={transferHost}
@@ -1510,6 +1520,7 @@ export const MeetingRoomPage = () => {
           error={pollsError}
           clearError={clearPollsError}
           isHost={isModerator}
+          currentUserId={currentUserId}
           onCreatePoll={createPoll}
           onCastVote={castVote}
           onLaunchPoll={launchPoll}
@@ -1602,6 +1613,8 @@ export const MeetingRoomPage = () => {
         pollsOpen={pollsOpen}
         transcriptOpen={transcriptOpen}
         captionsEnabled={captionsEnabled}
+        captionLanguage={captionLanguage}
+        onCaptionLanguageChange={handleCaptionLanguageChange}
         participantsCount={totalCount}
         unreadMessagesCount={unreadCount}
         unvotedActivePollsCount={unvotedActivePollsCount}

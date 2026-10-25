@@ -20,7 +20,7 @@ const emailLogSchema = new mongoose.Schema(
     },
     emailType: {
       type: String,
-      enum: ['invitation', 'update', 'cancellation', 'reminder'],
+      enum: ['invitation', 'update', 'cancellation', 'reminder', 'missed_meeting'],
       required: true,
       index: true,
     },

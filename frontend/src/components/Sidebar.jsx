@@ -12,6 +12,7 @@ import {
   LogIn,
   ChevronRight,
   Shield,
+  ShieldCheck,
   BarChart3,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
@@ -149,6 +150,31 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
             })}
           </nav>
         </div>
+
+        {/* Group 4: Super Admin Console (Restricted to superadmin) */}
+        {user?.role === 'superadmin' && (
+          <div className="space-y-1 pt-2 border-t border-slate-200/60 dark:border-slate-800/60">
+            <span className="block px-3 text-[10px] font-bold tracking-wider uppercase text-amber-500 dark:text-amber-400 mb-1 flex items-center gap-1.5">
+              <ShieldCheck className="w-3 h-3 text-amber-500" />
+              Administration
+            </span>
+            <nav className="space-y-0.5">
+              <NavLink
+                to="/admin"
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                    isActive
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-300'
+                  }`
+                }
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0 text-amber-500" />
+                <span>Super Admin Console</span>
+              </NavLink>
+            </nav>
+          </div>
+        )}
       </div>
 
       {/* Bottom User Profile Section */}
@@ -157,9 +183,16 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
           <div className="flex items-center gap-2.5 min-w-0">
             <UserAvatar user={user} size="sm" showStatus={true} />
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                {user?.name || 'Account'}
-              </p>
+              <div className="flex items-center gap-1.5 truncate">
+                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  {user?.name || 'Account'}
+                </p>
+                {user?.role === 'superadmin' && (
+                  <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0">
+                    Super Admin
+                  </span>
+                )}
+              </div>
               <p className="text-[10px] text-slate-400 truncate">
                 {user?.email}
               </p>

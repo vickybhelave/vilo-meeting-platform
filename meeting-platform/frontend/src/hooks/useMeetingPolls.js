@@ -36,23 +36,68 @@ export const useMeetingPolls = ({
     if (!poll) return null;
     const uid = userId || currentUserIdRef.current;
     
-    // Check if user has voted in this poll
-    let userVote = poll.userVote || null;
-    let hasVoted = Boolean(poll.hasVoted);
+    // Check if THIS specific user has voted in this poll
+    let userVote = null;
+    let hasVoted = false;
 
-    if (!userVote && Array.isArray(poll.votes) && uid) {
+    if (Array.isArray(poll.votes) && uid) {
       const found = poll.votes.find((v) => v.voterId === uid);
       if (found) {
-        userVote = { optionIds: found.optionIds, votedAt: found.votedAt };
+        userVote = { optionIds: found.optionIds, votedAt: found.votedAt, voterId: found.voterId };
         hasVoted = true;
+      }
+    } else if (poll.userVote && (poll.userVote.voterId === uid || (!poll.userVote.voterId && poll.hasVoted && uid))) {
+      userVote = poll.userVote;
+      hasVoted = true;
+    }
+
+    // Auto-compute status and remaining seconds if expiresAt is set
+    let status = poll.status;
+    let remainingSeconds = null;
+    if (status === 'active' && poll.expiresAt) {
+      const diff = Math.floor((new Date(poll.expiresAt).getTime() - Date.now()) / 1000);
+      remainingSeconds = Math.max(0, diff);
+      if (diff <= 0) {
+        status = 'closed';
       }
     }
 
     return {
       ...poll,
-      hasVoted: hasVoted || Boolean(userVote),
+      status,
+      remainingSeconds,
+      hasVoted,
       userVote,
     };
+  }, []);
+
+  // Client-side 1-second interval ticker for duration countdown and auto-closure
+  useEffect(() => {
+    const ticker = setInterval(() => {
+      const now = Date.now();
+      setPolls((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          if (p.status === 'active' && p.expiresAt) {
+            const diff = Math.floor((new Date(p.expiresAt).getTime() - now) / 1000);
+            const remaining = Math.max(0, diff);
+            if (remaining !== p.remainingSeconds) {
+              changed = true;
+              return {
+                ...p,
+                remainingSeconds: remaining,
+                status: remaining <= 0 ? 'closed' : p.status,
+                closedAt: remaining <= 0 ? (p.expiresAt || new Date()) : p.closedAt,
+              };
+            }
+          }
+          return p;
+        });
+        return changed ? next : prev;
+      });
+    }, 1000);
+
+    return () => clearInterval(ticker);
   }, []);
 
   // Fetch initial polls via REST API and request Socket sync
@@ -137,12 +182,17 @@ export const useMeetingPolls = ({
           // If full poll object provided:
           if (poll) {
             const enriched = enrichPoll(poll, currentUserIdRef.current);
-            // Retain local voting state if the broadcast sanitized it
+            // Retain local voting state of THIS user, do NOT let broadcast leak another user's hasVoted
+            const thisUserVoted = existing.hasVoted || (enriched.userVote ? true : false);
+            const thisUserVote = existing.userVote || enriched.userVote;
+
             return {
               ...existing,
               ...enriched,
-              hasVoted: existing.hasVoted || enriched.hasVoted,
-              userVote: existing.userVote || enriched.userVote,
+              // Never close an active poll just because someone voted!
+              status: enriched.status || existing.status,
+              hasVoted: thisUserVoted,
+              userVote: thisUserVote,
             };
           }
 

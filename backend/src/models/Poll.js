@@ -88,6 +88,25 @@ const pollSchema = new mongoose.Schema(
       default: 'active',
       index: true,
     },
+    closingMode: {
+      type: String,
+      enum: ['manual', 'duration'],
+      default: 'manual',
+    },
+    durationMinutes: {
+      type: Number,
+      default: null,
+    },
+    expiresAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
+    closedBy: {
+      userId: { type: String },
+      name: { type: String },
+      role: { type: String },
+    },
     createdBy: {
       userId: { type: String, required: true },
       name: { type: String, default: 'Host' },
@@ -113,6 +132,7 @@ const pollSchema = new mongoose.Schema(
 
 pollSchema.index({ meetingId: 1, createdAt: -1 });
 pollSchema.index({ 'createdBy.userId': 1, createdAt: -1 });
+pollSchema.index({ status: 1, expiresAt: 1 });
 
 export const inMemoryPolls = [];
 

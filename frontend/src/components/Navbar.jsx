@@ -11,6 +11,7 @@ import {
   Sparkles,
   Calendar,
   History,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
@@ -59,6 +60,7 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
   // Compute page title for breadcrumb
   const getPageTitle = () => {
     const path = location.pathname;
+    if (path.includes('/admin')) return 'Super Admin Console';
     if (path.includes('/meetings/schedule')) return 'Schedule Meeting';
     if (path.includes('/calendar')) return 'Calendar Schedule';
     if (path.includes('/history')) return 'Meeting History';
@@ -131,6 +133,18 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
             onRespond={onRespondInvite}
           />
 
+          {/* Super Admin Top Button */}
+          {user?.role === 'superadmin' && (
+            <Link
+              to="/admin"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition shadow-xs"
+              title="Super Admin Platform Console"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+              <span>Admin Console</span>
+            </Link>
+          )}
+
           {/* Profile Dropdown */}
           <div className="relative" ref={profileMenuRef}>
             <button
@@ -146,9 +160,16 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
               <div className="absolute right-0 mt-2 w-60 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 z-50 py-2 divide-y divide-slate-100 dark:divide-slate-800 animate-fadeIn text-xs">
                 {/* User info card */}
                 <div className="px-4 py-2.5 space-y-0.5">
-                  <p className="font-bold text-slate-900 dark:text-white truncate">
-                    {user?.name}
-                  </p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                      {user?.name}
+                    </p>
+                    {user?.role === 'superadmin' && (
+                      <span className="px-1.5 py-0.2 rounded-md text-[9px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0">
+                        Super Admin
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400 truncate">
                     {user?.email}
                   </p>
@@ -179,6 +200,16 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
 
                 {/* Links */}
                 <div className="p-1 space-y-0.5">
+                  {user?.role === 'superadmin' && (
+                    <Link
+                      to="/admin"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 transition"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Super Admin Console</span>
+                    </Link>
+                  )}
                   <Link
                     to="/settings"
                     onClick={() => setProfileOpen(false)}

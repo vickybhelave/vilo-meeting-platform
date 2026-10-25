@@ -8,7 +8,7 @@ export const PublicRoute = ({ children }) => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+      <div className="h-screen w-full bg-[#0c0e14] flex items-center justify-center overflow-hidden">
         <LoadingSpinner size="lg" text="Checking session..." />
       </div>
     );
@@ -18,7 +18,11 @@ export const PublicRoute = ({ children }) => {
     return <Navigate to="/dashboard" replace />;
   }
 
-  return children;
+  return (
+    <div className="w-full h-screen overflow-hidden animate-fadeIn">
+      {children}
+    </div>
+  );
 };
 
 export default PublicRoute;

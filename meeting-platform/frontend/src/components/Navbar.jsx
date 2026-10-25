@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   Video,
   Plus,
@@ -7,10 +7,11 @@ import {
   LogOut,
   Settings,
   ChevronDown,
-  Moon,
-  Sun,
-  Shield,
-  Activity,
+  Clock,
+  Sparkles,
+  Calendar,
+  History,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
@@ -21,8 +22,16 @@ import { ViloBrand } from './ViloLogo.jsx';
 export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpenJoin }) => {
   const { user, logout, updateStatus } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [profileOpen, setProfileOpen] = useState(false);
   const profileMenuRef = useRef(null);
+
+  const [currentTime, setCurrentTime] = useState(new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -48,146 +57,178 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
     }
   };
 
+  // Compute page title for breadcrumb
+  const getPageTitle = () => {
+    const path = location.pathname;
+    if (path.includes('/admin')) return 'Super Admin Console';
+    if (path.includes('/meetings/schedule')) return 'Schedule Meeting';
+    if (path.includes('/calendar')) return 'Calendar Schedule';
+    if (path.includes('/history')) return 'Meeting History';
+    if (path.includes('/invitations')) return 'Invitations';
+    if (path.includes('/settings')) return 'Preferences & Settings';
+    // return 'Workspace Dashboard';
+  };
+
   return (
-    <header className="sticky top-0 z-30 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 transition-colors">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
-          {/* Brand Logo */}
-          <div className="flex items-center gap-6">
-            <Link to="/dashboard" className="flex items-center gap-2.5 group" title="Vilo">
-              <ViloBrand
-                logoClassName="w-9 h-9 group-hover:scale-105 transition-transform drop-shadow-sm"
-                textClassName="font-extrabold text-xl tracking-tight text-slate-900 dark:text-white"
-              />
-            </Link>
-          </div>
-
-          {/* Center Quick Action Buttons */}
-          <div className="hidden md:flex items-center gap-3">
-            <button
-              onClick={onOpenCreate}
-              className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm shadow-indigo-500/20 transition active:scale-95"
-            >
-              <Plus className="w-4 h-4" />
-              <span>New Meeting</span>
-            </button>
-            <button
-              onClick={onOpenJoin}
-              className="flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition active:scale-95"
-            >
-              <LogIn className="w-4 h-4 text-slate-500" />
-              <span>Join via Code</span>
-            </button>
-          </div>
-
-          {/* Right Action Icons & User Profile */}
-          <div className="flex items-center gap-3 sm:gap-4">
-            {/* Notification Dropdown */}
-            <NotificationsDropdown
-              invitations={invitations}
-              onRespond={onRespondInvite}
+    <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0c0e14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 transition-colors h-16">
+      <div className={`${location.pathname.startsWith('/calendar') ? 'w-full' : 'max-w-7xl mx-auto'} px-4 sm:px-6 h-full flex items-center justify-between gap-4`}>
+        {/* Brand & Breadcrumb */}
+        <div className="flex items-center gap-4 sm:gap-6 min-w-0">
+          <Link
+            to="/dashboard"
+            className="flex items-center gap-3 group shrink-0"
+            title="Vilo - Real-Time Meeting Platform"
+          >
+            <ViloBrand
+              className="flex items-center gap-2.5 sm:gap-3"
+              logoClassName="w-[38px] h-[38px] sm:w-[42px] sm:h-[42px] group-hover:scale-105 transition-transform duration-200 drop-shadow-md shrink-0"
+              wordmarkClassName="h-5 sm:h-6 w-auto object-contain select-none drop-shadow-sm"
+              variant="brand"
             />
+          </Link>
 
-            {/* Profile Dropdown */}
-            <div className="relative" ref={profileMenuRef}>
-              <button
-                onClick={() => setProfileOpen(!profileOpen)}
-                className="flex items-center gap-2 p-1 pl-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition focus:outline-none"
-              >
-                <UserAvatar user={user} size="sm" showStatus={true} />
-                <div className="hidden sm:flex flex-col text-left">
-                  <span className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-1 max-w-[120px]">
-                    {user?.name || 'My Account'}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-medium capitalize">
-                    {user?.status || 'active'}
-                  </span>
-                </div>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
-              </button>
+          <div className="hidden sm:flex items-center gap-2.5 text-xs text-slate-400 pl-2 border-l border-slate-200 dark:border-slate-800">
+            <span className="font-semibold text-slate-700 dark:text-slate-300 truncate text-sm">
+              {getPageTitle()}
+            </span>
+          </div>
+        </div>
 
-              {profileOpen && (
-                <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 z-50 py-2 divide-y divide-slate-100 dark:divide-slate-800 animate-fadeIn">
-                  {/* User info card */}
-                  <div className="px-4 py-3">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+        {/* Center / Right Actions */}
+        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          {/* Live Date & Time Indicator */}
+          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
+            <Clock className="w-3.5 h-3.5 text-indigo-500" />
+            <span>
+              {currentTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span className="font-sans font-medium text-slate-600 dark:text-slate-400">
+              {currentTime.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+            </span>
+          </div>
+
+          <div className="hidden sm:flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCreate}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition active:scale-95 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Instant Call</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenJoin}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-300 text-xs font-medium transition cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5 text-slate-400" />
+              <span>Join</span>
+            </button>
+          </div>
+
+          {/* Notifications Dropdown */}
+          <NotificationsDropdown
+            invitations={invitations}
+            onRespond={onRespondInvite}
+          />
+
+          {/* Super Admin Top Button */}
+          {user?.role === 'superadmin' && (
+            <Link
+              to="/admin"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 text-xs font-bold transition shadow-xs"
+              title="Super Admin Platform Console"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+              <span>Admin Console</span>
+            </Link>
+          )}
+
+          {/* Profile Dropdown */}
+          <div className="relative" ref={profileMenuRef}>
+            <button
+              type="button"
+              onClick={() => setProfileOpen(!profileOpen)}
+              className="flex items-center gap-2 p-1 rounded-full hover:bg-slate-100 dark:hover:bg-slate-900 transition focus:outline-none cursor-pointer"
+            >
+              <UserAvatar user={user} size="sm" showStatus={true} />
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+            </button>
+
+            {profileOpen && (
+              <div className="absolute right-0 mt-2 w-60 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 z-50 py-2 divide-y divide-slate-100 dark:divide-slate-800 animate-fadeIn text-xs">
+                {/* User info card */}
+                <div className="px-4 py-2.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="font-bold text-slate-900 dark:text-white truncate">
                       {user?.name}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {user?.email}
-                    </p>
-                    <div className="mt-2 flex items-center justify-between">
-                      <StatusBadge status={user?.status} />
-                      <span className="text-[10px] font-mono text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                        {user?.role || 'user'}
+                    {user?.role === 'superadmin' && (
+                      <span className="px-1.5 py-0.2 rounded-md text-[9px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 shrink-0">
+                        Super Admin
                       </span>
-                    </div>
+                    )}
                   </div>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {user?.email}
+                  </p>
+                </div>
 
-                  {/* Presence Status Selectors */}
-                  <div className="px-2 py-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2 block mb-1">
-                      Set Status
-                    </span>
-                    <div className="grid grid-cols-3 gap-1">
+                {/* Status Switcher */}
+                <div className="px-3 py-2 space-y-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block px-1">
+                    Set Presence
+                  </span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {['active', 'busy', 'away'].map((st) => (
                       <button
-                        onClick={() => handleStatusChange('active')}
-                        className={`text-[11px] py-1 px-2 rounded-lg font-medium transition ${
-                          user?.status === 'active'
-                            ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 font-bold'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
+                        key={st}
+                        type="button"
+                        onClick={() => handleStatusChange(st)}
+                        className={`text-[11px] py-1 px-1.5 rounded-lg font-medium capitalize transition cursor-pointer ${
+                          user?.status === st
+                            ? 'bg-slate-100 dark:bg-slate-800 font-bold text-indigo-600 dark:text-indigo-400'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                         }`}
                       >
-                        Online
+                        {st === 'active' ? 'Online' : st}
                       </button>
-                      <button
-                        onClick={() => handleStatusChange('busy')}
-                        className={`text-[11px] py-1 px-2 rounded-lg font-medium transition ${
-                          user?.status === 'busy'
-                            ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 font-bold'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        Busy
-                      </button>
-                      <button
-                        onClick={() => handleStatusChange('away')}
-                        className={`text-[11px] py-1 px-2 rounded-lg font-medium transition ${
-                          user?.status === 'away'
-                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 font-bold'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        Away
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Links */}
-                  <div className="p-1">
-                    <Link
-                      to="/settings"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
-                    >
-                      <Settings className="w-4 h-4 text-slate-400" />
-                      <span>Account Settings</span>
-                    </Link>
-                  </div>
-
-                  {/* Logout */}
-                  <div className="p-1">
-                    <button
-                      onClick={handleLogout}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition"
-                    >
-                      <LogOut className="w-4 h-4" />
-                      <span>Log Out</span>
-                    </button>
+                    ))}
                   </div>
                 </div>
-              )}
-            </div>
+
+                {/* Links */}
+                <div className="p-1 space-y-0.5">
+                  {user?.role === 'superadmin' && (
+                    <Link
+                      to="/admin"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40 transition"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Super Admin Console</span>
+                    </Link>
+                  )}
+                  <Link
+                    to="/settings"
+                    onClick={() => setProfileOpen(false)}
+                    className="flex items-center gap-2 px-3 py-2 rounded-xl text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Preferences & Settings</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition cursor-pointer text-left"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

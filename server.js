@@ -11,6 +11,7 @@ import { initFirebaseAdmin } from './backend/src/config/firebase.js';
 import { validateEnvironment } from './backend/src/config/env.js';
 import { initializeSockets } from './backend/src/sockets/index.js';
 import { checkStartingSoonMeetings } from './backend/src/services/notificationService.js';
+import { processScheduledMissedMeetings } from './backend/src/services/meetingService.js';
 
 const PORT = process.env.PORT || 3000;
 
@@ -54,12 +55,22 @@ async function startServer() {
   // Mount WebRTC signaling handlers
   initializeSockets(io);
 
-  // Background checker for meetings starting soon
+  // Background checker for meetings starting soon and missed meetings
   setInterval(() => {
     checkStartingSoonMeetings().catch((err) => {
       console.warn('[Meeting Notification] Starting soon check notice:', err.message);
     });
+    processScheduledMissedMeetings().catch((err) => {
+      console.warn('[Missed Meeting Scheduler] Check notice:', err.message);
+    });
   }, 60000);
+
+  // Startup recovery: catch any missed checks while server was offline
+  setTimeout(() => {
+    processScheduledMissedMeetings().catch((err) => {
+      console.warn('[Missed Meeting Scheduler] Startup recovery notice:', err.message);
+    });
+  }, 5000);
 
   if (process.env.NODE_ENV === 'production') {
     app.use(express.static('dist'));

@@ -56,7 +56,6 @@ export const MeetingHistoryPage = () => {
       item.hostId === uid ||
       item.host?.userId === uid ||
       (uEmail && (item.hostEmail?.toLowerCase() === uEmail || item.host?.email?.toLowerCase() === uEmail));
-    if (isHost) return false;
 
     const participant = Array.isArray(item.participants)
       ? item.participants.find(
@@ -66,25 +65,44 @@ export const MeetingHistoryPage = () => {
         )
       : null;
 
-    const isAccepted =
-      participant?.invitationStatus === 'accepted' ||
-      item.invitationStatus === 'accepted' ||
-      item.userInvitationStatus === 'accepted';
-    if (!isAccepted) return false;
+    // If an attendee explicitly declined, they didn't miss it
+    if (participant?.invitationStatus === 'declined') return false;
 
-    const hasJoined = Boolean(
-      participant?.joinedAt ||
-      participant?.sessionId ||
-      participant?.leftAt
-    );
+    // Check if user ever joined
+    let hasJoined = false;
+    if (isHost) {
+      const hostP = Array.isArray(item.participants)
+        ? item.participants.find(
+            (p) =>
+              p.role === 'host' ||
+              (uid && (p.userId === uid || p._id === uid)) ||
+              (uEmail && p.email?.toLowerCase().trim() === uEmail)
+          )
+        : null;
+      hasJoined = Boolean(hostP?.joinedAt || hostP?.sessionId || hostP?.leftAt);
+    } else {
+      hasJoined = Boolean(participant?.joinedAt || participant?.sessionId || participant?.leftAt);
+    }
+
     if (hasJoined) return false;
 
     const nowTime = Date.now();
     const mStart = new Date(item.startTime || item.startDateTime || item.scheduledDate).getTime();
-    const mEnd = new Date(
-      item.endTime || item.endDateTime || mStart + (Number(item.durationMinutes) || 45) * 60000
-    ).getTime();
-    return mEnd < nowTime || item.status === 'completed';
+    if (isNaN(mStart)) return false;
+
+    const durationMs = (Number(item.durationMinutes) || 45) * 60000;
+    const mEnd = new Date(item.endTime || item.endDateTime || mStart + durationMs).getTime();
+
+    const hasAnyJoined =
+      Array.isArray(item.participants) &&
+      item.participants.some((p) => Boolean(p.joinedAt || p.sessionId || p.leftAt));
+
+    const isPast =
+      item.status === 'completed' ||
+      nowTime >= mEnd ||
+      (nowTime >= mStart + 15 * 60000 && item.status !== 'ongoing' && !hasAnyJoined);
+
+    return isPast;
   };
 
   const missedCount = useMemo(() => {
@@ -238,10 +256,12 @@ export const MeetingHistoryPage = () => {
                 className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm transition hover:shadow-md space-y-3"
               >
                 {isMissed && (
-                  <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/60 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs">
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/60 dark:border-rose-900/40 text-rose-700 dark:text-rose-300 text-xs font-medium">
                     <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
                     <span>
-                      You accepted this meeting invitation, but did not join the session before it concluded.
+                      {item.hostId === (user?.firebaseUid || user?.uid || user?._id)
+                        ? 'This scheduled meeting was not joined or conducted before its scheduled window elapsed.'
+                        : 'You were invited to this meeting, but did not join before the session concluded.'}
                     </span>
                   </div>
                 )}

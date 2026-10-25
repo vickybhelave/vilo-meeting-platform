@@ -27,7 +27,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['user', 'admin', 'host'],
+      enum: ['user', 'superadmin', 'host'],
       default: 'user',
     },
     isOnline: {

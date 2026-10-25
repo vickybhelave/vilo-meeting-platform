@@ -38,6 +38,8 @@ export const MeetingToolbar = ({
   reactionsDrawerOpen = false,
   transcriptOpen = false,
   captionsEnabled = false,
+  captionLanguage = 'en-US',
+  onCaptionLanguageChange,
   participantsCount = 1,
   unreadMessagesCount = 0,
   unvotedActivePollsCount = 0,
@@ -299,19 +301,24 @@ export const MeetingToolbar = ({
           )}
         </div>
 
-        {/* 5. Closed Captions (CC) Toggle */}
+        {/* 5. Closed Captions (CC) Movie Subtitles Toggle */}
         {(onToggleCaptions || onToggleTranscript) && (
           <button
             type="button"
             onClick={onToggleCaptions || onToggleTranscript}
-            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer ${
-              captionsEnabled || transcriptOpen
-                ? 'bg-[#a8c7fa] text-[#041e49]'
+            className={`w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition cursor-pointer relative ${
+              captionsEnabled
+                ? 'bg-[#a8c7fa] text-[#041e49] shadow-md ring-2 ring-blue-300'
                 : 'bg-[#3c4043] hover:bg-[#4a4e52] text-white'
             }`}
-            title={captionsEnabled || transcriptOpen ? 'Turn off captions' : 'Turn on captions'}
+            title={captionsEnabled ? 'Turn off live subtitles' : 'Turn on live subtitles'}
           >
             <Captions className="w-4 h-4 sm:w-5 sm:h-5" />
+            {captionsEnabled && (
+              <span className="absolute -top-1 -right-1 text-[9px] font-bold bg-indigo-600 text-white px-1 rounded-full leading-tight border border-[#1e1f20]">
+                {captionLanguage === 'hi-IN' ? 'HI' : 'EN'}
+              </span>
+            )}
           </button>
         )}
 
@@ -443,6 +450,47 @@ export const MeetingToolbar = ({
                 <Sliders className="w-4 h-4 text-indigo-400" />
                 <span>Meeting sound settings</span>
               </button>
+
+              {/* Live Subtitle Language Selection in More Menu */}
+              {onCaptionLanguageChange && (
+                <div className="pt-2 mt-1 border-t border-white/10 px-2.5 pb-1">
+                  <div className="flex items-center justify-between text-slate-400 mb-1.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                      <Captions className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Subtitle Language</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
+                      {captionLanguage === 'hi-IN' ? 'Hindi' : 'English (US)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onCaptionLanguageChange('en-US')}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer flex items-center justify-center gap-1 ${
+                        captionLanguage === 'en-US'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      <span>English (US)</span>
+                      {captionLanguage === 'en-US' && <Check className="w-3 h-3 text-white ml-0.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCaptionLanguageChange('hi-IN')}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-medium transition cursor-pointer flex items-center justify-center gap-1 ${
+                        captionLanguage === 'hi-IN'
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      <span>हिन्दी (Hindi)</span>
+                      {captionLanguage === 'hi-IN' && <Check className="w-3 h-3 text-white ml-0.5" />}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"

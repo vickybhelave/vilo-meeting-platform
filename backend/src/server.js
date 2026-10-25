@@ -9,6 +9,7 @@ import { initFirebaseAdmin } from './config/firebase.js';
 import { validateEnvironment } from './config/env.js';
 import { initializeSockets } from './sockets/index.js';
 import { checkStartingSoonMeetings } from './services/notificationService.js';
+import { processScheduledMissedMeetings } from './services/meetingService.js';
 import { logger } from './utils/logger.js';
 
 const PORT = process.env.PORT || 5000;
@@ -52,7 +53,17 @@ const startServer = async () => {
     checkStartingSoonMeetings().catch((err) => {
       logger.warn(`[Meeting Notification] Starting soon check notice: ${err.message}`);
     });
+    processScheduledMissedMeetings().catch((err) => {
+      logger.warn(`[Missed Meeting Scheduler] Check notice: ${err.message}`);
+    });
   }, 60000);
+
+  // Startup recovery
+  setTimeout(() => {
+    processScheduledMissedMeetings().catch((err) => {
+      logger.warn(`[Missed Meeting Scheduler] Startup recovery notice: ${err.message}`);
+    });
+  }, 5000);
 
   server.listen(PORT, () => {
     logger.info(`Backend server running on http://localhost:${PORT}`);

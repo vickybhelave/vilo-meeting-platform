@@ -1,42 +1,138 @@
 /**
- * Vilo Meeting Notification Sound System
- * Programmatically generated, high-fidelity Web Audio notification chimes.
+ * Vilo Meeting Audio Notification System
+ * High-performance, low-latency audio player using pooled HTML5 Audio elements
+ * with robust deduplication, volume calibration, autoplay unlock handling,
+ * and pending audio playback queue.
  * 
- * Behavior & Design:
- * - Join: Soft, pleasant ascending two-tone chime (D5 -> A5)
- * - Leave: Gentle, subtle descending two-tone departure tone (G5 -> D5)
- * - Hand Raise: Light crisp glass bell ping (C6 + E6 harmonic ping)
- * 
- * Features:
- * - Zero external MP3/audio files needed (zero latency, zero 404/CORS errors)
- * - Robust deduplication with LRU/time-pruned event ID tracking
- * - Rapid burst throttle / cooldown prevention (max 1 sound per 250ms)
- * - Chrome/Safari autoplay policy unlock on first user gesture
- * - LocalStorage persistence with master toggle, category toggles & volume slider
- * - Independent of microphone or speaker mute settings
+ * Exact Asset URLs:
+ * - /sounds/notification.mp3
+ * - /sounds/meeting-ended.mp3
+ * - /sounds/task-reminder.mp3
+ * - /sounds/invitation.mp3
+ * - /sounds/meeting-reminder.mp3
+ * - /sounds/message.mp3
+ * - /sounds/participant-joined.mp3
+ * - /sounds/hand-raise.mp3
+ * - /sounds/meeting-start.mp3
  */
+
+export const SOUND_ASSETS = {
+  NOTIFICATION: '/sounds/notification.mp3',
+  MEETING_ENDED: '/sounds/meeting-ended.mp3',
+  TASK_REMINDER: '/sounds/task-reminder.mp3',
+  INVITATION: '/sounds/invitation.mp3',
+  MEETING_REMINDER: '/sounds/meeting-reminder.mp3',
+  MESSAGE: '/sounds/message.mp3',
+  PARTICIPANT_JOINED: '/sounds/participant-joined.mp3',
+  HAND_RAISE: '/sounds/hand-raise.mp3',
+  MEETING_START: '/sounds/meeting-start.mp3',
+};
+
+export const SOUND_METADATA = [
+  {
+    key: 'notification',
+    name: 'General Notification',
+    url: SOUND_ASSETS.NOTIFICATION,
+    description: 'System announcements, updates, and general alerts',
+    category: 'notificationsEnabled',
+  },
+  {
+    key: 'invitation',
+    name: 'Meeting Invitation',
+    url: SOUND_ASSETS.INVITATION,
+    description: 'Incoming meeting invitations from other users',
+    category: 'invitationsEnabled',
+  },
+  {
+    key: 'meeting-reminder',
+    name: 'Meeting Reminder',
+    url: SOUND_ASSETS.MEETING_REMINDER,
+    description: 'Upcoming scheduled meeting starting soon alerts',
+    category: 'remindersEnabled',
+  },
+  {
+    key: 'task-reminder',
+    name: 'Task & Goal Reminder',
+    url: SOUND_ASSETS.TASK_REMINDER,
+    description: 'Scheduled task and goal due time alerts',
+    category: 'remindersEnabled',
+  },
+  {
+    key: 'meeting-start',
+    name: 'Meeting Started / Call Connected',
+    url: SOUND_ASSETS.MEETING_START,
+    description: 'Played when entering a live room or admitted by host',
+    category: 'meetingLifecycleEnabled',
+  },
+  {
+    key: 'participant-joined',
+    name: 'Participant Joined Call',
+    url: SOUND_ASSETS.PARTICIPANT_JOINED,
+    description: 'Chime when another participant joins the meeting room',
+    category: 'joinLeaveEnabled',
+  },
+  {
+    key: 'hand-raise',
+    name: 'Hand Raised',
+    url: SOUND_ASSETS.HAND_RAISE,
+    description: 'Alert when a participant raises their hand in meeting',
+    category: 'handRaiseEnabled',
+  },
+  {
+    key: 'message',
+    name: 'In-Meeting Chat Message',
+    url: SOUND_ASSETS.MESSAGE,
+    description: 'Alert on new incoming chat message from others',
+    category: 'chatMessagesEnabled',
+  },
+  {
+    key: 'meeting-ended',
+    name: 'Meeting Ended',
+    url: SOUND_ASSETS.MEETING_ENDED,
+    description: 'Played when meeting is ended for all by host or admin',
+    category: 'meetingLifecycleEnabled',
+  },
+];
 
 const STORAGE_KEY = 'vilo_sound_preferences';
 
 const DEFAULT_PREFERENCES = {
-  enabled: true,          // Master ON/OFF toggle
-  joinLeaveEnabled: true, // Join & Leave sounds
-  handRaiseEnabled: true, // Hand-raise sounds
-  volume: 0.7,            // 0.0 to 1.0 default volume
+  enabled: true,                 // Master ON/OFF toggle
+  notificationsEnabled: true,    // General notifications
+  invitationsEnabled: true,      // Invitations
+  remindersEnabled: true,        // Calendar & task reminders
+  joinLeaveEnabled: true,        // Participant join
+  handRaiseEnabled: true,        // Hand raise
+  chatMessagesEnabled: true,     // Chat messages
+  meetingLifecycleEnabled: true, // Meeting start & end
+  volume: 0.75,                  // 0.0 to 1.0 default volume
 };
 
-class SoundService {
+export class SoundService {
   constructor() {
+    this.audioPool = new Map(); // url => [Audio, Audio] (2 instances per URL for rapid consecutive playback)
     this.audioCtx = null;
     this.preferences = this.loadPreferences();
     this.listeners = new Set();
     this.processedEventIds = new Map(); // eventId => timestamp
     this.lastSoundTime = 0;
-    this.minIntervalMs = 280; // Minimum interval between sounds to prevent spam
+    this.minIntervalMs = 120; // Throttle to prevent acoustic spam
     this.isUnlocked = false;
+    this.pendingAudioQueue = []; // Sounds queued before user interaction
 
-    // Set up global autoplay unlock listeners
+    // Initialize browser autoplay listeners & preload assets
+    this.preloadAllSounds();
     this.setupUnlockListeners();
+  }
+
+  /**
+   * Preload all 9 sound assets on startup so they are cached in browser memory
+   */
+  preloadAllSounds() {
+    if (typeof window === 'undefined') return;
+    Object.values(SOUND_ASSETS).forEach((url) => {
+      this.getAudioFromPool(url);
+    });
   }
 
   /**
@@ -44,15 +140,22 @@ class SoundService {
    */
   loadPreferences() {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return {
-          enabled: parsed.enabled !== false,
-          joinLeaveEnabled: parsed.joinLeaveEnabled !== false,
-          handRaiseEnabled: parsed.handRaiseEnabled !== false,
-          volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : 0.7,
-        };
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const stored = window.localStorage.getItem(STORAGE_KEY);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          return {
+            enabled: parsed.enabled !== false,
+            notificationsEnabled: parsed.notificationsEnabled !== false,
+            invitationsEnabled: parsed.invitationsEnabled !== false,
+            remindersEnabled: parsed.remindersEnabled !== false,
+            joinLeaveEnabled: parsed.joinLeaveEnabled !== false,
+            handRaiseEnabled: parsed.handRaiseEnabled !== false,
+            chatMessagesEnabled: parsed.chatMessagesEnabled !== false,
+            meetingLifecycleEnabled: parsed.meetingLifecycleEnabled !== false,
+            volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : 0.75,
+          };
+        }
       }
     } catch (e) {
       console.warn('[SoundService] Could not parse stored preferences:', e);
@@ -69,7 +172,9 @@ class SoundService {
       ...newPrefs,
     };
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.preferences));
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.preferences));
+      }
     } catch (e) {
       console.warn('[SoundService] Could not save preferences to localStorage:', e);
     }
@@ -95,69 +200,90 @@ class SoundService {
   }
 
   /**
-   * Lazy initialization of Web Audio AudioContext
-   */
-  getAudioContext() {
-    if (!this.audioCtx && typeof window !== 'undefined') {
-      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtxClass) {
-        this.audioCtx = new AudioCtxClass();
-      }
-    }
-    return this.audioCtx;
-  }
-
-  /**
-   * Unlock AudioContext on permitted user interactions
+   * Set up browser autoplay policy unlock on first user gesture
    */
   setupUnlockListeners() {
-    const unlock = (e) => {
+    if (typeof window === 'undefined') return;
+
+    const unlockHandler = (e) => {
       if (e && e.isTrusted === false) return;
-      if (!this.audioCtx) {
-        this.getAudioContext();
-      }
-      if (this.audioCtx && this.audioCtx.state === 'suspended') {
-        this.audioCtx.resume().then(() => {
-          this.isUnlocked = true;
-        }).catch(() => {});
-      } else if (this.audioCtx && this.audioCtx.state === 'running') {
-        this.isUnlocked = true;
-      }
+      this.unlock();
     };
 
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pointerdown', unlock, { once: true, passive: true });
-      window.addEventListener('keydown', unlock, { once: true, passive: true });
-      window.addEventListener('touchstart', unlock, { once: true, passive: true });
-    }
+    window.addEventListener('pointerdown', unlockHandler, { passive: true });
+    window.addEventListener('keydown', unlockHandler, { passive: true });
+    window.addEventListener('touchstart', unlockHandler, { passive: true });
+    window.addEventListener('click', unlockHandler, { passive: true });
   }
 
   /**
-   * Manual unlock trigger (called on join meeting or settings open)
+   * Prime/unlock browser audio and flush pending queue
    */
   async unlock() {
-    const ctx = this.getAudioContext();
-    if (ctx && ctx.state === 'suspended') {
-      try {
-        await ctx.resume();
+    if (this.isUnlocked) {
+      this.flushPendingQueue();
+      return;
+    }
+
+    try {
+      // 1. Resume Web Audio context if available
+      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtxClass && !this.audioCtx) {
+        this.audioCtx = new AudioCtxClass();
+      }
+      if (this.audioCtx && this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume();
+      }
+
+      this.isUnlocked = true;
+    } catch (e) {
+      // Even if resume errored, check AudioContext state
+      if (this.audioCtx && this.audioCtx.state === 'running') {
         this.isUnlocked = true;
-      } catch (e) {
-        console.warn('[SoundService] AudioContext resume failed:', e);
       }
     }
+
+    // Flush any sounds that were blocked before interaction
+    this.flushPendingQueue();
   }
 
   /**
-   * Check and record event deduplication
-   * Returns true if event is a duplicate and should NOT be played
+   * Retrieve an available HTMLAudioElement from the pool
    */
-  isDuplicateEvent(eventId) {
+  getAudioFromPool(url) {
+    if (typeof window === 'undefined') return null;
+
+    if (!this.audioPool.has(url)) {
+      try {
+        const item1 = new Audio(url);
+        item1.preload = 'auto';
+        const item2 = new Audio(url);
+        item2.preload = 'auto';
+        this.audioPool.set(url, [item1, item2]);
+      } catch (err) {
+        console.warn(`[SoundService] Failed to initialize Audio pool for ${url}:`, err);
+        return null;
+      }
+    }
+
+    const pool = this.audioPool.get(url);
+    if (!pool || pool.length === 0) return null;
+
+    // Pick an element that is currently paused or has ended playback
+    const available = pool.find((a) => a.paused || a.ended) || pool[0];
+    return available;
+  }
+
+  /**
+   * Prevent duplicate playback for the same event within TTL
+   */
+  isDuplicateEvent(eventId, ttlMs = 12000) {
     if (!eventId) return false;
 
     const now = Date.now();
-    // Prune entries older than 30 seconds
+    // Prune entries older than ttlMs
     for (const [id, time] of this.processedEventIds.entries()) {
-      if (now - time > 30000) {
+      if (now - time > ttlMs) {
         this.processedEventIds.delete(id);
       }
     }
@@ -182,254 +308,301 @@ class SoundService {
   }
 
   /**
-   * Internal helper to create synthesized chime notes
+   * Queue a sound that was blocked by browser autoplay
    */
-  createTone({ frequency, startTime, duration, attack = 0.015, decay = 0.2, type = 'sine', gainMultiplier = 1, masterGainNode }) {
-    const ctx = this.audioCtx;
-    if (!ctx) return;
-
-    const osc = ctx.createOscillator();
-    const noteGain = ctx.createGain();
-
-    osc.type = type;
-    osc.frequency.setValueAtTime(frequency, startTime);
-
-    // Smooth envelope shaping
-    noteGain.gain.setValueAtTime(0.0001, startTime);
-    noteGain.gain.exponentialRampToValueAtTime(
-      Math.max(0.0001, gainMultiplier),
-      startTime + attack
-    );
-    noteGain.gain.exponentialRampToValueAtTime(
-      0.0001,
-      startTime + attack + decay
-    );
-
-    osc.connect(noteGain);
-    noteGain.connect(masterGainNode);
-
-    osc.start(startTime);
-    osc.stop(startTime + attack + decay + 0.05);
+  queuePendingSound(url, options) {
+    if (this.pendingAudioQueue.length >= 2) {
+      this.pendingAudioQueue.shift();
+    }
+    this.pendingAudioQueue.push({ url, options, time: Date.now() });
   }
 
   /**
-   * 1. Participant Joined Sound
-   * Soft, pleasant ascending two-tone chime (D5 -> A5)
+   * Flush pending queue once audio is unlocked
    */
-  playJoinSound(eventId = null, isForce = false) {
+  flushPendingQueue() {
+    if (this.pendingAudioQueue.length === 0) return;
+    const now = Date.now();
+    const queue = [...this.pendingAudioQueue];
+    this.pendingAudioQueue = [];
+
+    // Only play items that arrived in the last 10 seconds
+    const recent = queue.filter((item) => now - item.time < 10000);
+    if (recent.length > 0) {
+      const latest = recent[recent.length - 1];
+      this.playAudioUrl(latest.url, latest.options);
+    }
+  }
+
+  /**
+   * Core playback engine using pooled HTMLAudioElement
+   */
+  async playAudioUrl(url, { eventId = null, isForce = false, category = null } = {}) {
+    if (typeof window === 'undefined') return;
+
     if (!isForce) {
-      if (!this.preferences.enabled || !this.preferences.joinLeaveEnabled) return;
+      // 1. Check Master sound toggle
+      if (!this.preferences.enabled) return;
+
+      // 2. Check Category toggle if provided
+      if (category && this.preferences[category] === false) return;
+
+      // 3. Deduplication check
       if (eventId && this.isDuplicateEvent(eventId)) return;
+
+      // 4. Burst throttle
       if (this.isThrottled()) return;
     }
 
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
+    this.lastSoundTime = Date.now();
 
     try {
-      const now = ctx.currentTime;
-      this.lastSoundTime = Date.now();
+      const audio = this.getAudioFromPool(url);
+      if (!audio) {
+        throw new Error('Audio element unavailable');
+      }
 
-      const masterGain = ctx.createGain();
-      const vol = (this.preferences.volume ?? 0.7) * 0.45; // Calibrated comfortable volume
-      masterGain.gain.setValueAtTime(vol, now);
-      masterGain.connect(ctx.destination);
+      const targetVolume = Math.max(0, Math.min(1, this.preferences.volume ?? 0.75));
+      audio.volume = targetVolume;
+      audio.currentTime = 0;
 
-      // Low-pass filter for a smooth, warm tone
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(3200, now);
-      masterGain.connect(filter);
-      filter.connect(ctx.destination);
-
-      // Note 1: D5 (587.33 Hz)
-      this.createTone({
-        frequency: 587.33,
-        startTime: now,
-        attack: 0.015,
-        decay: 0.12,
-        gainMultiplier: 0.8,
-        masterGainNode: masterGain,
-      });
-
-      // Subtle warm overtone for Note 1 (rhodes-style timbre)
-      this.createTone({
-        frequency: 587.33 * 2,
-        startTime: now,
-        attack: 0.01,
-        decay: 0.08,
-        gainMultiplier: 0.18,
-        masterGainNode: masterGain,
-      });
-
-      // Note 2: A5 (880.00 Hz) - starts shortly after Note 1
-      this.createTone({
-        frequency: 880.00,
-        startTime: now + 0.09,
-        attack: 0.018,
-        decay: 0.22,
-        gainMultiplier: 1.0,
-        masterGainNode: masterGain,
-      });
-
-      // Subtle warm overtone for Note 2
-      this.createTone({
-        frequency: 880.00 * 2,
-        startTime: now + 0.09,
-        attack: 0.012,
-        decay: 0.14,
-        gainMultiplier: 0.2,
-        masterGainNode: masterGain,
-      });
+      const playPromise = audio.play();
+      if (playPromise !== undefined) {
+        await playPromise;
+      }
     } catch (err) {
-      console.warn('[SoundService] Join sound playback notice:', err);
+      if (err.name === 'NotAllowedError') {
+        // Autoplay policy prevented playback: queue sound for when user interacts
+        this.isUnlocked = false;
+        this.queuePendingSound(url, { eventId, isForce, category });
+        if (isForce) {
+          throw new Error('Audio playback blocked by browser autoplay policy. Please click to interact with the page first.');
+        }
+      } else if (err.name === 'AbortError') {
+        // Playback interrupted by new playback request: normal behavior
+      } else {
+        console.warn(`[SoundService] Audio playback notice for ${url}:`, err.message);
+        // Fallback tone if audio asset file fails to load
+        this.playSyntheticFallback(url);
+        if (isForce) {
+          throw new Error(`Audio file "${url}" failed to load or play (${err.message || 'Asset missing or inaccessible'}).`);
+        }
+      }
     }
   }
 
   /**
-   * 2. Participant Left Sound
-   * Soft, gentle descending two-tone departure chime (G5 -> D5)
+   * Synthetic Web Audio fallback tone in case MP3 file fails to load
+   */
+  playSyntheticFallback(url) {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!this.preferences.enabled) return;
+
+      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtxClass) return;
+
+      if (!this.audioCtx) {
+        this.audioCtx = new AudioCtxClass();
+      }
+
+      const ctx = this.audioCtx;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      if (ctx.state !== 'running') return;
+
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+
+      const vol = (this.preferences.volume ?? 0.75) * 0.15;
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+
+      osc.frequency.setValueAtTime(url.includes('ended') ? 440 : 659.25, now);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } catch (e) {}
+  }
+
+  // ==========================================
+  // EVENT-SPECIFIC AUDIO TRIGGER METHODS
+  // ==========================================
+
+  /**
+   * 1. General Notification Sound (/sounds/notification.mp3)
+   */
+  playNotificationSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.NOTIFICATION, {
+      eventId,
+      isForce,
+      category: 'notificationsEnabled',
+    });
+  }
+
+  /**
+   * 2. Meeting Invitation Sound (/sounds/invitation.mp3)
+   */
+  playInvitationSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.INVITATION, {
+      eventId,
+      isForce,
+      category: 'invitationsEnabled',
+    });
+  }
+
+  /**
+   * 3. Meeting Reminder Sound (/sounds/meeting-reminder.mp3)
+   */
+  playMeetingReminderSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.MEETING_REMINDER, {
+      eventId,
+      isForce,
+      category: 'remindersEnabled',
+    });
+  }
+
+  /**
+   * 4. Task & Goal Reminder Sound (/sounds/task-reminder.mp3)
+   */
+  playTaskReminderSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.TASK_REMINDER, {
+      eventId,
+      isForce,
+      category: 'remindersEnabled',
+    });
+  }
+
+  /**
+   * 5. Meeting Started / Room Joined Sound (/sounds/meeting-start.mp3)
+   */
+  playMeetingStartSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.MEETING_START, {
+      eventId,
+      isForce,
+      category: 'meetingLifecycleEnabled',
+    });
+  }
+
+  /**
+   * 6. Participant Joined Call Sound (/sounds/participant-joined.mp3)
+   */
+  playParticipantJoinedSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.PARTICIPANT_JOINED, {
+      eventId,
+      isForce,
+      category: 'joinLeaveEnabled',
+    });
+  }
+
+  // Backward-compatible alias
+  playJoinSound(eventId = null, isForce = false) {
+    return this.playParticipantJoinedSound(eventId, isForce);
+  }
+
+  /**
+   * Participant Left Call Sound (intentionally silent per requirement)
    */
   playLeaveSound(eventId = null, isForce = false) {
-    if (!isForce) {
-      if (!this.preferences.enabled || !this.preferences.joinLeaveEnabled) return;
-      if (eventId && this.isDuplicateEvent(eventId)) return;
-      if (this.isThrottled()) return;
-    }
-
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
-
-    try {
-      const now = ctx.currentTime;
-      this.lastSoundTime = Date.now();
-
-      const masterGain = ctx.createGain();
-      const vol = (this.preferences.volume ?? 0.7) * 0.38; // Slightly softer than join
-      masterGain.gain.setValueAtTime(vol, now);
-
-      // Warm low-pass filter for a non-intrusive departure tone
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(2400, now);
-      masterGain.connect(filter);
-      filter.connect(ctx.destination);
-
-      // Note 1: G5 (783.99 Hz)
-      this.createTone({
-        frequency: 783.99,
-        startTime: now,
-        attack: 0.02,
-        decay: 0.11,
-        gainMultiplier: 0.85,
-        masterGainNode: masterGain,
-      });
-
-      // Note 2: D5 (587.33 Hz)
-      this.createTone({
-        frequency: 587.33,
-        startTime: now + 0.08,
-        attack: 0.025,
-        decay: 0.24,
-        gainMultiplier: 0.9,
-        masterGainNode: masterGain,
-      });
-    } catch (err) {
-      console.warn('[SoundService] Leave sound playback notice:', err);
-    }
+    // Departure does NOT play participant-joined sound. Silent no-op.
+    return Promise.resolve();
   }
 
   /**
-   * 3. Hand Raise Sound
-   * Distinct, crisp glass bell ping (Harmonic dual ping C6 + E6)
+   * 7. Hand Raise Sound (/sounds/hand-raise.mp3)
    */
   playHandRaiseSound(eventId = null, isForce = false) {
-    if (!isForce) {
-      if (!this.preferences.enabled || !this.preferences.handRaiseEnabled) return;
-      if (eventId && this.isDuplicateEvent(eventId)) return;
-      if (this.isThrottled()) return;
+    return this.playAudioUrl(SOUND_ASSETS.HAND_RAISE, {
+      eventId,
+      isForce,
+      category: 'handRaiseEnabled',
+    });
+  }
+
+  /**
+   * 8. In-Meeting Chat Message Sound (/sounds/message.mp3)
+   */
+  playMessageSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.MESSAGE, {
+      eventId,
+      isForce,
+      category: 'chatMessagesEnabled',
+    });
+  }
+
+  /**
+   * 9. Meeting Ended Sound (/sounds/meeting-ended.mp3)
+   */
+  playMeetingEndedSound(eventId = null, isForce = false) {
+    return this.playAudioUrl(SOUND_ASSETS.MEETING_ENDED, {
+      eventId,
+      isForce,
+      category: 'meetingLifecycleEnabled',
+    });
+  }
+
+  /**
+   * Direct Sound Test & Preview method for Super Admin & User Settings
+   */
+  async testSound(keyOrType) {
+    await this.unlock();
+    const soundItem = SOUND_METADATA.find(
+      (s) => s.key === keyOrType || s.url.includes(keyOrType)
+    );
+
+    if (soundItem) {
+      return await this.playAudioUrl(soundItem.url, { isForce: true });
     }
 
-    const ctx = this.getAudioContext();
-    if (!ctx) return;
-
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
-    }
-
-    try {
-      const now = ctx.currentTime;
-      this.lastSoundTime = Date.now();
-
-      const masterGain = ctx.createGain();
-      const vol = (this.preferences.volume ?? 0.7) * 0.42;
-      masterGain.gain.setValueAtTime(vol, now);
-
-      // Crisp bandpass / bright tone for attention chime
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1150, now);
-      filter.Q.setValueAtTime(0.7, now);
-      masterGain.connect(filter);
-      filter.connect(ctx.destination);
-
-      // Layer 1: C6 (1046.50 Hz)
-      this.createTone({
-        frequency: 1046.50,
-        startTime: now,
-        attack: 0.008,
-        decay: 0.26,
-        gainMultiplier: 0.85,
-        masterGainNode: masterGain,
-      });
-
-      // Layer 2: Harmonic major third E6 (1318.51 Hz) creates crisp bell shimmer
-      this.createTone({
-        frequency: 1318.51,
-        startTime: now + 0.015,
-        attack: 0.008,
-        decay: 0.24,
-        gainMultiplier: 0.65,
-        masterGainNode: masterGain,
-      });
-
-      // Layer 3: Warm fundamental G5 (783.99 Hz) for depth
-      this.createTone({
-        frequency: 783.99,
-        startTime: now,
-        attack: 0.012,
-        decay: 0.18,
-        gainMultiplier: 0.4,
-        masterGainNode: masterGain,
-      });
-    } catch (err) {
-      console.warn('[SoundService] Hand raise sound playback notice:', err);
+    switch (keyOrType) {
+      case 'join':
+      case 'participant-joined':
+        return await this.playParticipantJoinedSound(null, true);
+      case 'leave':
+        return await this.playLeaveSound(null, true);
+      case 'hand':
+      case 'handRaise':
+      case 'hand-raise':
+        return await this.playHandRaiseSound(null, true);
+      case 'message':
+      case 'chat':
+        return await this.playMessageSound(null, true);
+      case 'meeting-start':
+        return await this.playMeetingStartSound(null, true);
+      case 'meeting-ended':
+        return await this.playMeetingEndedSound(null, true);
+      case 'invitation':
+        return await this.playInvitationSound(null, true);
+      case 'reminder':
+      case 'meeting-reminder':
+        return await this.playMeetingReminderSound(null, true);
+      case 'task-reminder':
+        return await this.playTaskReminderSound(null, true);
+      case 'notification':
+      default:
+        return await this.playNotificationSound(null, true);
     }
   }
 
   /**
-   * Preview/Test sounds inside Settings dialog (forces playback regardless of toggles)
+   * Stop all active audio elements in the pool
    */
-  testSound(type) {
-    this.unlock();
-    if (type === 'join') {
-      this.playJoinSound(null, true);
-    } else if (type === 'leave') {
-      this.playLeaveSound(null, true);
-    } else if (type === 'handRaise') {
-      this.playHandRaiseSound(null, true);
-    }
+  stopAll() {
+    this.audioPool.forEach((pool) => {
+      pool.forEach((audio) => {
+        try {
+          audio.pause();
+          audio.currentTime = 0;
+        } catch (e) {}
+      });
+    });
+    this.pendingAudioQueue = [];
   }
 }
 
-// Singleton sound service instance
 export const soundService = new SoundService();
 export default soundService;

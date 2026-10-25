@@ -23,6 +23,7 @@ export const useWebRTC = () => {
   const [isMeetingLocked, setIsMeetingLocked] = useState(false);
   const [meetingLockedError, setMeetingLockedError] = useState(null);
   const [screenShareAllowed, setScreenShareAllowed] = useState(true);
+  const [chatAllowed, setChatAllowed] = useState(true);
   const [chatMessages, setChatMessages] = useState([]);
   const [floatingReactions, setFloatingReactions] = useState([]);
   const [participantReactions, setParticipantReactions] = useState(new Map());
@@ -214,6 +215,43 @@ export const useWebRTC = () => {
       setScreenStream(null);
     }
   }, []);
+
+  /**
+   * Leave Meeting and clean up all connections and media
+   */
+  const leaveMeeting = useCallback(() => {
+    if (heartbeatTimerRef.current) {
+      clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
+    }
+    sessionIdRef.current = null;
+
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('leave-room', { meetingId: activeMeetingId });
+      socketRef.current.removeAllListeners();
+    }
+
+    peersRef.current.forEach((pc) => {
+      try {
+        pc.close();
+      } catch (e) {
+        // Ignore
+      }
+    });
+    peersRef.current.clear();
+    candidateQueuesRef.current.clear();
+
+    stopLocalMedia();
+    setRemoteParticipants(new Map());
+    setActiveMeetingId(null);
+    setConnectionStatus('connecting');
+    setInWaitingRoom(false);
+  }, [activeMeetingId, stopLocalMedia]);
+
+  const leaveMeetingRef = useRef(leaveMeeting);
+  useEffect(() => {
+    leaveMeetingRef.current = leaveMeeting;
+  }, [leaveMeeting]);
 
   /**
    * Toggle local microphone (mute/unmute) with hardware track acquisition if missing
@@ -583,6 +621,13 @@ export const useWebRTC = () => {
   const sendChatMessage = useCallback(({ text, isPrivate = false, recipientSocketId = null, recipientUserId = null, recipientName = null }) => {
     if (!socketRef.current || !text?.trim()) return;
 
+    // Client-side permission guard: non-host cannot send when chat is disabled
+    const isHost = role === 'HOST' || role === 'host';
+    if (!chatAllowed && !isHost) {
+      setModerationNotice('Chat has been disabled by the host.');
+      return;
+    }
+
     socketRef.current.emit('send-chat-message', {
       meetingId: activeMeetingId,
       message: {
@@ -595,6 +640,15 @@ export const useWebRTC = () => {
         senderPhoto: currentUserRef.current?.profilePhoto,
       },
     });
+  }, [activeMeetingId, chatAllowed, role]);
+
+  const toggleChatPermission = useCallback((allowed) => {
+    if (socketRef.current && socketRef.current.connected) {
+      socketRef.current.emit('toggle-chat-permission', {
+        meetingId: activeMeetingId,
+        allowed,
+      });
+    }
   }, [activeMeetingId]);
 
   /**
@@ -673,14 +727,19 @@ export const useWebRTC = () => {
     });
 
     // 3. Admitted to Meeting (from waiting room or direct join)
-    socket.on('admitted-to-meeting', async ({ role: authoritativeRole, isLocked, screenShareAllowed: ssAllowed, participants, sessionId, heartbeatIntervalMs }) => {
+    socket.on('admitted-to-meeting', async ({ role: authoritativeRole, isLocked, screenShareAllowed: ssAllowed, chatAllowed: chatPerm, participants, sessionId, heartbeatIntervalMs }) => {
       setInWaitingRoom(false);
       setWaitingRoomMessage('');
       setRole(authoritativeRole || 'attendee');
       setIsMeetingLocked(Boolean(isLocked));
       setScreenShareAllowed(ssAllowed !== false);
+      setChatAllowed(chatPerm !== false);
       setConnectionStatus('connected');
       setSessionExpiredMessage(null);
+
+      // Play meeting start sound
+      const startEvtId = `start_${activeMeetingIdRef.current || meetingId}_${sessionId || 'init'}`;
+      soundService.playMeetingStartSound(startEvtId);
 
       if (sessionId) {
         sessionIdRef.current = sessionId;
@@ -777,7 +836,7 @@ export const useWebRTC = () => {
       const evtId = eventId || `join_${socketId}_${Date.now()}`;
 
       // Play short, soft, professional connection chime
-      soundService.playJoinSound(evtId);
+      soundService.playParticipantJoinedSound(evtId);
 
       // Show participant's display name in activity notification toast
       addActivityToast({
@@ -1028,6 +1087,11 @@ export const useWebRTC = () => {
     // 11. Chat messages & history (Exclude system join/leave/hand-raise messages)
     socket.on('receive-chat-message', (msg) => {
       if (!msg || msg.type === 'system') return;
+      const isSelf = (currentUserRef.current?.userId && msg.sender?.userId === currentUserRef.current.userId) || msg.socketId === socket.id;
+      if (!isSelf) {
+        const msgId = String(msg._id || msg.id || `${msg.timestamp}_${msg.sender?.userId || msg.sender?.name || msg.socketId}`);
+        soundService.playMessageSound(msgId);
+      }
       setChatMessages((prev) => [...prev, msg]);
     });
 
@@ -1058,9 +1122,12 @@ export const useWebRTC = () => {
     });
 
     socket.on('meeting-ended-by-host', () => {
+      soundService.playMeetingEndedSound('meeting_ended_' + (activeMeetingIdRef.current || meetingId));
       setModerationNotice('The meeting has been ended for everyone by the host.');
       setMeetingEndedByHost(true);
-      leaveMeeting();
+      setTimeout(() => {
+        leaveMeetingRef.current?.();
+      }, 600);
     });
 
     socket.on('role-changed', ({ socketId, targetUserId, newRole }) => {
@@ -1096,6 +1163,15 @@ export const useWebRTC = () => {
       }
     });
 
+    socket.on('chat-permission-changed', ({ allowed, chatAllowed: ca }) => {
+      const isAllowed = typeof ca === 'boolean' ? ca : Boolean(allowed);
+      setChatAllowed(isAllowed);
+    });
+
+    socket.on('chat-error', ({ message }) => {
+      setModerationNotice(message || 'Chat action failed');
+    });
+
     socket.on('moderation-error', ({ message }) => {
       setModerationNotice(message);
     });
@@ -1111,8 +1187,7 @@ export const useWebRTC = () => {
       const pName = participantName || user?.name || existing?.user?.name || 'A participant';
       const evtId = eventId || `leave_${socketId}_${Date.now()}`;
 
-      // Play soft, subtle departure tone
-      soundService.playLeaveSound(evtId);
+      // Departure does not play participant joined sound (silent)
 
       // Show activity notification toast
       addActivityToast({
@@ -1266,37 +1341,6 @@ export const useWebRTC = () => {
     });
   }, [createPeerConnection, isAudioMuted, isVideoMuted, forceMuteAudio, stopScreenShare]);
 
-  /**
-   * Leave Meeting and clean up all connections and media
-   */
-  const leaveMeeting = useCallback(() => {
-    if (heartbeatTimerRef.current) {
-      clearInterval(heartbeatTimerRef.current);
-      heartbeatTimerRef.current = null;
-    }
-    sessionIdRef.current = null;
-
-    if (socketRef.current && activeMeetingId) {
-      socketRef.current.emit('leave-room', { meetingId: activeMeetingId });
-      socketRef.current.removeAllListeners();
-    }
-
-    peersRef.current.forEach((pc) => {
-      try {
-        pc.close();
-      } catch (e) {
-        // Ignore
-      }
-    });
-    peersRef.current.clear();
-    candidateQueuesRef.current.clear();
-
-    stopLocalMedia();
-    setRemoteParticipants(new Map());
-    setActiveMeetingId(null);
-    setConnectionStatus('connecting');
-    setInWaitingRoom(false);
-  }, [activeMeetingId, stopLocalMedia]);
 
   /**
    * Host / Co-Host Moderation Action Triggers
@@ -1408,10 +1452,6 @@ export const useWebRTC = () => {
     }
   }, [activeMeetingId]);
 
-  const leaveMeetingRef = useRef(leaveMeeting);
-  useEffect(() => {
-    leaveMeetingRef.current = leaveMeeting;
-  }, [leaveMeeting]);
 
   // System sleep / hibernation / tab freeze detector
   // When laptop wakes up from sleep after 1 hour, clock delta > 25s triggers session validation
@@ -1501,6 +1541,8 @@ export const useWebRTC = () => {
     removeCoHost,
     lockMeeting,
     toggleScreenSharePermission,
+    chatAllowed,
+    toggleChatPermission,
     endMeetingForAll,
     lowerParticipantHand,
     activityToasts,
@@ -1536,13 +1578,14 @@ export const useWebRTC = () => {
     },
     // Phase 6: Live Captions
     liveCaptions,
-    sendLiveCaption: (text, language) => {
+    sendLiveCaption: (text, language, isFinal = true) => {
       if (socketRef.current && activeMeetingId && text?.trim()) {
         socketRef.current.emit('caption:send', {
           meetingId: activeMeetingId,
           text: text.trim(),
           language: language || 'en-US',
           speakerName: currentUserRef.current?.name || 'Participant',
+          isFinal: Boolean(isFinal),
         });
       }
     },

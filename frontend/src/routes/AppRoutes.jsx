@@ -15,13 +15,27 @@ import ScheduleMeetingPage from '../pages/ScheduleMeetingPage.jsx';
 import MeetingRoomPage from '../pages/MeetingRoomPage.jsx';
 import CalendarPage from '../pages/CalendarPage.jsx';
 import AnalyticsPage from '../pages/AnalyticsPage.jsx';
+import AdminPage from '../pages/AdminPage.jsx';
+import SuperAdminRoute from './SuperAdminRoute.jsx';
 import NotFoundPage from '../pages/NotFoundPage.jsx';
+import { useAuth } from '../hooks/useAuth.js';
+import { STORAGE_KEYS } from '../utils/constants.js';
+
+const RootRedirect = () => {
+  const { isAuthenticated } = useAuth();
+  const hasToken = typeof window !== 'undefined' && Boolean(localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN));
+
+  if (hasToken || isAuthenticated) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <Navigate to="/login" replace />;
+};
 
 export const AppRoutes = () => {
   return (
     <Routes>
       {/* Root redirect */}
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/" element={<RootRedirect />} />
 
       {/* Public Auth Routes */}
       <Route
@@ -65,6 +79,14 @@ export const AppRoutes = () => {
         <Route path="invitations" element={<InvitationsPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="settings" element={<SettingsPage />} />
+        <Route
+          path="admin"
+          element={
+            <SuperAdminRoute>
+              <AdminPage />
+            </SuperAdminRoute>
+          }
+        />
       </Route>
 
       {/* 404 Route */}

@@ -3,6 +3,10 @@ import { verifyFirebaseToken } from '../config/firebase.js';
 import { getDbStatus } from '../config/db.js';
 import { logger } from '../utils/logger.js';
 
+export const getSuperAdminEmail = () => {
+  return (process.env.SUPER_ADMIN_EMAIL || 'bhelavevicky66@gmail.com').toLowerCase().trim();
+};
+
 /**
  * Normalize and idempotently upsert user profile in MongoDB or in-memory fallback
  */
@@ -15,6 +19,9 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
   if (!normalizedUid && !normalizedEmail) {
     throw new Error('Valid User ID or Email is required for directory registration');
   }
+
+  const superAdminEmail = getSuperAdminEmail();
+  const isSuperAdmin = Boolean(normalizedEmail && normalizedEmail === superAdminEmail);
 
   const { connected } = getDbStatus();
 
@@ -41,6 +48,14 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
         if (photo && user.profilePhoto !== photo) {
           user.profilePhoto = photo;
         }
+
+        // Authoritative role assignment
+        if (isSuperAdmin) {
+          user.role = 'superadmin';
+        } else if (user.role === 'admin') {
+          user.role = 'user'; // Deprecate regular admin
+        }
+
         user.isOnline = true;
         user.status = 'active';
         user.lastLogin = new Date();
@@ -50,17 +65,18 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
           user.preferences.privacy.searchVisibility = 'public';
         }
         await user.save();
-        logger.info(`Existing registered user updated in directory: ${user.email} (${user.firebaseUid})`);
+        logger.info(`Existing registered user updated in directory: ${user.email} (${user.firebaseUid}) [Role: ${user.role}]`);
         return user.toObject ? user.toObject() : user;
       }
 
       // 2. Insert new registered profile
+      const assignedRole = isSuperAdmin ? 'superadmin' : 'user';
       user = await User.create({
         firebaseUid: normalizedUid || `gen_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         name: displayName,
         email: normalizedEmail,
         profilePhoto: photo,
-        role: 'user',
+        role: assignedRole,
         isOnline: true,
         status: 'active',
         createdAt: new Date(),
@@ -69,7 +85,7 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
           privacy: { searchVisibility: 'public' },
         },
       });
-      logger.info(`New registered user created in directory: ${user.email} (${user.firebaseUid})`);
+      logger.info(`New registered user created in directory: ${user.email} (${user.firebaseUid}) [Role: ${user.role}]`);
       return user.toObject ? user.toObject() : user;
     } catch (dbErr) {
       // In case of concurrent race condition or duplicate key (code 11000)
@@ -80,6 +96,11 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
           if (normalizedUid) user.firebaseUid = normalizedUid;
           if (displayName) user.name = displayName;
           if (photo) user.profilePhoto = photo;
+          if (isSuperAdmin) {
+            user.role = 'superadmin';
+          } else if (user.role === 'admin') {
+            user.role = 'user';
+          }
           user.isOnline = true;
           user.lastLogin = new Date();
           await user.save();
@@ -103,6 +124,11 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
     if (normalizedUid) user.firebaseUid = normalizedUid;
     if (displayName) user.name = displayName;
     if (photo) user.profilePhoto = photo;
+    if (isSuperAdmin) {
+      user.role = 'superadmin';
+    } else if (user.role === 'admin') {
+      user.role = 'user';
+    }
     user.isOnline = true;
     user.lastLogin = new Date();
   } else {
@@ -113,7 +139,7 @@ export const upsertTrustedUser = async ({ firebaseUid, email, name, profilePhoto
       name: displayName,
       email: normalizedEmail,
       profilePhoto: photo,
-      role: 'user',
+      role: isSuperAdmin ? 'superadmin' : 'user',
       isOnline: true,
       status: 'active',
       createdAt: new Date(),

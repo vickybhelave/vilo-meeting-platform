@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useNotifications } from '../hooks/useNotifications.js';
+import soundService from '../services/soundService.js';
 import UserAvatar from '../components/UserAvatar.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import ReminderSelector from '../components/ReminderSelector.jsx';
@@ -134,6 +135,14 @@ export const SettingsPage = () => {
           security: securityPrefs,
         },
       });
+
+      // Synchronize sound engine preferences with user soundAlerts toggle
+      const soundEnabled = notifPrefs.soundAlerts !== false;
+      soundService.savePreferences({
+        enabled: soundEnabled,
+        notificationsEnabled: soundEnabled,
+      });
+
       setSuccessMsg('Settings updated successfully!');
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {

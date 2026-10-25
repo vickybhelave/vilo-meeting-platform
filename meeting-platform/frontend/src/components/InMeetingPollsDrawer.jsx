@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   X,
   BarChart2,
@@ -27,6 +27,7 @@ export const InMeetingPollsDrawer = ({
   error = null,
   clearError,
   isHost = false,
+  currentUserId = null,
   onCreatePoll,
   onCastVote,
   onLaunchPoll,
@@ -43,6 +44,8 @@ export const InMeetingPollsDrawer = ({
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [showResultsLive, setShowResultsLive] = useState(true);
   const [allowChangeVote, setAllowChangeVote] = useState(false);
+  const [closingMode, setClosingMode] = useState('manual'); // 'manual' | 'duration'
+  const [durationMinutes, setDurationMinutes] = useState(5); // 1, 2, 5, 10, 15, 30
   const [formError, setFormError] = useState('');
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
@@ -101,6 +104,8 @@ export const InMeetingPollsDrawer = ({
         isAnonymous,
         showResultsLive,
         allowChangeVote,
+        closingMode,
+        durationMinutes: closingMode === 'duration' ? Number(durationMinutes) : null,
         status: statusToSet,
       });
 
@@ -111,6 +116,8 @@ export const InMeetingPollsDrawer = ({
       setIsAnonymous(false);
       setShowResultsLive(true);
       setAllowChangeVote(false);
+      setClosingMode('manual');
+      setDurationMinutes(5);
       setActiveTab('active');
       setSuccessNotice(statusToSet === 'active' ? 'Poll launched to participants!' : 'Poll saved as draft');
       setTimeout(() => setSuccessNotice(''), 3000);
@@ -342,6 +349,83 @@ export const InMeetingPollsDrawer = ({
               )}
             </div>
 
+            {/* Closing Control & Voting Duration */}
+            <div className="space-y-2.5 pt-2 border-t border-white/10">
+              <div className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                <span>Closing Control</span>
+                <span className="text-[10px] text-slate-400">
+                  {closingMode === 'duration' ? `${durationMinutes}m duration` : 'Manual close'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClosingMode('manual')}
+                  className={`p-2.5 rounded-xl text-left border transition cursor-pointer flex flex-col gap-1 ${
+                    closingMode === 'manual'
+                      ? 'border-indigo-500 bg-indigo-500/15 text-white'
+                      : 'border-white/5 bg-[#28292a] text-slate-400 hover:text-slate-200 hover:border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <StopCircle className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Close Manually</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 leading-tight">
+                    Stays open until you click "Close Poll"
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setClosingMode('duration')}
+                  className={`p-2.5 rounded-xl text-left border transition cursor-pointer flex flex-col gap-1 ${
+                    closingMode === 'duration'
+                      ? 'border-indigo-500 bg-indigo-500/15 text-white'
+                      : 'border-white/5 bg-[#28292a] text-slate-400 hover:text-slate-200 hover:border-white/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Clock className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Set a Duration</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 leading-tight">
+                    Closes automatically on deadline
+                  </span>
+                </button>
+              </div>
+
+              {/* Duration selector pill buttons if duration mode */}
+              {closingMode === 'duration' && (
+                <div className="p-3 bg-[#242526] rounded-xl border border-white/10 space-y-2 animate-fadeIn">
+                  <div className="text-[11px] font-medium text-slate-300 flex items-center justify-between">
+                    <span>Keep voting open for:</span>
+                    <span className="text-indigo-400 font-bold">{durationMinutes} minutes</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[1, 2, 5, 10, 15, 30].map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => setDurationMinutes(mins)}
+                        className={`py-1.5 px-2 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                          durationMinutes === mins
+                            ? 'bg-indigo-600 border-indigo-500 text-white shadow-sm'
+                            : 'bg-[#28292a] border-white/5 text-slate-300 hover:bg-[#323336]'
+                        }`}
+                      >
+                        {mins} min{mins > 1 ? 's' : ''}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-slate-400 italic">
+                    Remaining time countdown will be shown to participants, and voting will close automatically when it reaches zero.
+                  </p>
+                </div>
+              )}
+            </div>
+
             {/* Poll Configuration Options */}
             <div className="space-y-2.5 pt-2 border-t border-white/10">
               <div className="text-xs font-semibold text-slate-300">Poll Settings</div>
@@ -464,6 +548,7 @@ export const InMeetingPollsDrawer = ({
                     key={poll.pollId}
                     poll={poll}
                     isHost={isHost}
+                    currentUserId={currentUserId}
                     selectedOptions={
                       selectedOptionsMap[poll.pollId] || (poll.userVote?.optionIds ? [...poll.userVote.optionIds] : [])
                     }
@@ -488,6 +573,7 @@ export const InMeetingPollsDrawer = ({
                         key={poll.pollId}
                         poll={poll}
                         isHost={isHost}
+                        currentUserId={currentUserId}
                         isDraft={true}
                         onLaunchPoll={() => onLaunchPoll(poll.pollId)}
                         onDeletePoll={() => onDeletePoll(poll.pollId)}
@@ -517,6 +603,7 @@ export const InMeetingPollsDrawer = ({
                   key={poll.pollId}
                   poll={poll}
                   isHost={isHost}
+                  currentUserId={currentUserId}
                   isClosed={true}
                   onDeletePoll={() => onDeletePoll(poll.pollId)}
                 />
@@ -530,11 +617,65 @@ export const InMeetingPollsDrawer = ({
 };
 
 /**
+ * Live Countdown Timer for Polls with Duration Configured
+ */
+const PollCountdown = ({ expiresAt, status }) => {
+  const [secondsLeft, setSecondsLeft] = useState(() => {
+    if (!expiresAt) return 0;
+    return Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+  });
+
+  useEffect(() => {
+    if (!expiresAt || status !== 'active') return;
+
+    const tick = () => {
+      const remaining = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [expiresAt, status]);
+
+  if (!expiresAt) return null;
+
+  if (status === 'closed' || secondsLeft <= 0) {
+    return (
+      <span className="bg-slate-800 text-slate-400 text-[10px] font-medium px-2 py-0.5 rounded-full border border-white/5 flex items-center gap-1">
+        <Clock className="w-3 h-3 text-slate-500" />
+        <span>Time expired</span>
+      </span>
+    );
+  }
+
+  const mins = Math.floor(secondsLeft / 60);
+  const secs = secondsLeft % 60;
+  const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const isUrgent = secondsLeft <= 60;
+
+  return (
+    <span
+      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 transition ${
+        isUrgent
+          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 animate-pulse'
+          : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+      }`}
+      title={`Poll will automatically close at ${new Date(expiresAt).toLocaleTimeString()}`}
+    >
+      <Clock className={`w-3 h-3 ${isUrgent ? 'text-rose-400' : 'text-indigo-400'}`} />
+      <span>{formatted} left</span>
+    </span>
+  );
+};
+
+/**
  * Individual Poll Card
  */
 const PollCard = ({
   poll,
   isHost = false,
+  currentUserId = null,
   isDraft = false,
   isClosed = false,
   selectedOptions = [],
@@ -551,6 +692,9 @@ const PollCard = ({
   const canVote = poll.status === 'active' && (!hasVoted || allowChangeVote);
   const showResults = Boolean(poll.canViewResults || poll.status === 'closed' || isHost);
 
+  const isCreator = Boolean(currentUserId && poll.createdBy?.userId === currentUserId);
+  const canManage = isHost || isCreator;
+
   const selectedSet = new Set(selectedOptions);
 
   return (
@@ -561,7 +705,7 @@ const PollCard = ({
           {poll.status === 'active' && (
             <span className="bg-emerald-500/15 text-emerald-400 font-bold px-2 py-0.5 rounded-full border border-emerald-500/30 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Active
+              Poll is open
             </span>
           )}
           {poll.status === 'draft' && (
@@ -570,9 +714,15 @@ const PollCard = ({
             </span>
           )}
           {poll.status === 'closed' && (
-            <span className="bg-slate-700/60 text-slate-300 font-medium px-2 py-0.5 rounded-full border border-white/5">
-              Closed
+            <span className="bg-slate-700/60 text-slate-300 font-medium px-2 py-0.5 rounded-full border border-white/5 flex items-center gap-1">
+              <Lock className="w-3 h-3 text-slate-400" />
+              Poll is closed
             </span>
+          )}
+
+          {/* Countdown timer only when duration is configured */}
+          {poll.closingMode === 'duration' && poll.expiresAt && (
+            <PollCountdown expiresAt={poll.expiresAt} status={poll.status} />
           )}
 
           <span className="bg-white/5 text-slate-300 px-2 py-0.5 rounded-full border border-white/5">
@@ -593,8 +743,8 @@ const PollCard = ({
           )}
         </div>
 
-        {/* Host Quick Actions */}
-        {isHost && (
+        {/* Host / Creator Quick Actions */}
+        {canManage && (
           <div className="flex items-center gap-1">
             {poll.status === 'active' && onToggleLiveResults && (
               <button
@@ -611,10 +761,11 @@ const PollCard = ({
               <button
                 type="button"
                 onClick={onClosePoll}
-                className="p-1 text-slate-400 hover:text-amber-400 rounded hover:bg-white/10 transition cursor-pointer"
-                title="Close poll"
+                className="px-2 py-0.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                title="Close poll now"
               >
-                <StopCircle className="w-3.5 h-3.5" />
+                <StopCircle className="w-3.5 h-3.5 text-amber-400" />
+                <span>Close Poll</span>
               </button>
             )}
 
@@ -622,10 +773,11 @@ const PollCard = ({
               <button
                 type="button"
                 onClick={onLaunchPoll}
-                className="p-1 text-emerald-400 hover:text-emerald-300 rounded hover:bg-emerald-500/10 transition cursor-pointer"
+                className="px-2 py-0.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 rounded-lg text-[10px] font-semibold flex items-center gap-1 transition cursor-pointer"
                 title="Launch poll"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Launch</span>
               </button>
             )}
 
@@ -727,7 +879,7 @@ const PollCard = ({
       </div>
 
       {/* Voting Submission Footer */}
-      {canVote && onVote && (
+      {canVote && onVote ? (
         <div className="pt-1 flex items-center justify-between">
           <div className="text-[11px] text-slate-400">
             {poll.type === 'multiple' ? 'Select all that apply' : 'Select one option'}
@@ -742,7 +894,19 @@ const PollCard = ({
             {isVoting ? 'Submitting...' : hasVoted ? 'Update Vote' : 'Submit Vote'}
           </button>
         </div>
-      )}
+      ) : poll.status === 'active' && hasVoted && !allowChangeVote ? (
+        <div className="pt-1 flex items-center justify-between text-[11px] text-emerald-400 font-medium bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-1.5">
+          <div className="flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Your vote is recorded. Poll remains open for other participants.</span>
+          </div>
+        </div>
+      ) : poll.status === 'closed' ? (
+        <div className="pt-1 text-[11px] text-slate-400 flex items-center gap-1.5 bg-slate-800/50 border border-white/5 rounded-xl px-3 py-1.5">
+          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <span>Voting for this poll has ended. Final results shown above.</span>
+        </div>
+      ) : null}
 
       {/* Metadata & Total stats footer */}
       <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-white/5">

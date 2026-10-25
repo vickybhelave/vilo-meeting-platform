@@ -179,6 +179,7 @@ export const getUserNotifications = async (userId, userEmail) => {
       const filter = {
         $or: [{ userId }, ...(email ? [{ userEmail: email }] : [])],
         dismissed: { $ne: true },
+        type: { $nin: ['participant_joined', 'participant_left'] },
       };
 
       notifications = await Notification.find(filter)
@@ -195,10 +196,31 @@ export const getUserNotifications = async (userId, userEmail) => {
       .filter(
         (n) =>
           !n.dismissed &&
+          n.type !== 'participant_joined' &&
+          n.type !== 'participant_left' &&
           (n.userId === userId || (email && n.userEmail?.toLowerCase() === email))
       )
       .slice(0, 100);
   }
+
+  // Deduplicate invitation notifications for the same meeting so only one appears
+  const seenMeetingInvites = new Set();
+  const uniqueNotifications = [];
+  for (const notif of notifications) {
+    if (notif.type === 'participant_joined' || notif.type === 'participant_left') {
+      continue;
+    }
+    const isInvite = notif.type === 'meeting_invitation' || notif.type === 'invitation_received';
+    if (isInvite && notif.meetingId) {
+      const key = `invite_${notif.meetingId}`;
+      if (seenMeetingInvites.has(key)) {
+        continue;
+      }
+      seenMeetingInvites.add(key);
+    }
+    uniqueNotifications.push(notif);
+  }
+  notifications = uniqueNotifications;
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 

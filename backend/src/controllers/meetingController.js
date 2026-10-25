@@ -16,6 +16,7 @@ import {
   getUserAvailability,
   bookMeetingSlot,
   validateRecurrenceSchedule,
+  checkAndDispatchMissedMeetingEmails,
 } from '../services/meetingService.js';
 import { sendMeetingInvitationsEmail, sendTestEmail } from '../services/emailService.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
@@ -858,26 +859,32 @@ export const endMeetingSession = async (req, res, next) => {
     };
 
     const { connected } = getDbStatus();
+    let resultMeeting = null;
+
     if (connected) {
-      const updated = await Meeting.findByIdAndUpdate(
+      resultMeeting = await Meeting.findByIdAndUpdate(
         meeting._id,
         { $set: updatePayload },
         { new: true }
       ).lean();
-      return successResponse(res, 'Meeting ended and history recorded', { meeting: updated });
+    } else {
+      const memMeeting = inMemoryMeetings.find(
+        (m) => m.meetingId === meeting.meetingId || m._id === meeting._id
+      );
+      if (memMeeting) {
+        Object.assign(memMeeting, updatePayload);
+        resultMeeting = memMeeting;
+      } else {
+        resultMeeting = { ...meeting, ...updatePayload };
+      }
     }
 
-    const memMeeting = inMemoryMeetings.find(
-      (m) => m.meetingId === meeting.meetingId || m._id === meeting._id
-    );
-    if (memMeeting) {
-      Object.assign(memMeeting, updatePayload);
-      return successResponse(res, 'Meeting ended and history recorded', { meeting: memMeeting });
-    }
-
-    return successResponse(res, 'Meeting ended and history recorded', {
-      meeting: { ...meeting, ...updatePayload },
+    // Trigger automatic missed-meeting email dispatch for invitees who never joined
+    checkAndDispatchMissedMeetingEmails(meeting._id || meeting.meetingId).catch((err) => {
+      console.warn('[MeetingController] Missed meeting email dispatch notice on end session:', err.message);
     });
+
+    return successResponse(res, 'Meeting ended and history recorded', { meeting: resultMeeting });
   } catch (error) {
     next(error);
   }

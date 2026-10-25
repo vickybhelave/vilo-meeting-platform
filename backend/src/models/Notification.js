@@ -30,6 +30,7 @@ const notificationSchema = new mongoose.Schema(
         'meeting_rescheduled',
         'waiting_room_request',
         'participant_joined',
+        'meeting_missed',
         'general',
       ],
       index: true,

@@ -20,6 +20,8 @@ import {
   Share2,
   PhoneOff,
   Grid,
+  MessageSquare,
+  MessageSquareOff,
 } from 'lucide-react';
 import UserAvatar from './UserAvatar.jsx';
 
@@ -32,6 +34,7 @@ export const InMeetingParticipantsDrawer = ({
   waitingParticipants = [],
   isMeetingLocked = false,
   screenShareAllowed = true,
+  chatAllowed = true,
   waitingRoomEnabled = false,
   isLocalAudioMuted,
   isLocalVideoMuted,
@@ -47,6 +50,7 @@ export const InMeetingParticipantsDrawer = ({
   onRemoveCoHost,
   onLockMeeting,
   onToggleScreenSharePermission,
+  onToggleChatPermission,
   onToggleWaitingRoom,
   onOpenBreakoutRooms,
   onTransferHost,
@@ -122,6 +126,23 @@ export const InMeetingParticipantsDrawer = ({
                 >
                   <Share2 className="w-3.5 h-3.5" />
                   <span>{screenShareAllowed ? 'Screen: ON' : 'Screen: OFF'}</span>
+                </button>
+              )}
+
+              {/* Chat Permission (Host only) */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleChatPermission?.(!chatAllowed)}
+                  className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                    !chatAllowed
+                      ? 'bg-amber-600/20 text-amber-300 border border-amber-600/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                  title={chatAllowed ? 'Click to disable chat for participants' : 'Click to enable chat for everyone'}
+                >
+                  {chatAllowed ? <MessageSquare className="w-3.5 h-3.5" /> : <MessageSquareOff className="w-3.5 h-3.5 text-amber-400" />}
+                  <span>{chatAllowed ? 'Chat: ON' : 'Chat: Host Only'}</span>
                 </button>
               )}
 

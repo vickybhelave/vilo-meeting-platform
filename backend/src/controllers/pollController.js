@@ -62,6 +62,8 @@ export const createMeetingPoll = async (req, res) => {
       isAnonymous = false,
       showResultsLive = true,
       allowChangeVote = false,
+      closingMode = 'manual',
+      durationMinutes = null,
       status = 'active',
     } = req.body;
 
@@ -78,6 +80,8 @@ export const createMeetingPoll = async (req, res) => {
       isAnonymous,
       showResultsLive,
       allowChangeVote,
+      closingMode,
+      durationMinutes,
       status,
       createdBy: {
         userId,
@@ -131,19 +135,26 @@ export const submitVote = async (req, res) => {
 /**
  * @desc    Update poll status (launch or close)
  * @route   PATCH /api/polls/:meetingId/:pollId/status
- * @access  Host or Co-Host
+ * @access  Host or Co-Host or Poll Creator
  */
 export const changePollStatus = async (req, res) => {
   try {
     const { meetingId, pollId } = req.params;
     const { status } = req.body;
     const actorId = req.user?.firebaseUid || req.body.userId;
+    const actorName = req.user?.name || req.body.userName || 'Host';
+    const isModerator = await checkModeratorPermission(meetingId, actorId);
+    const actorRole = req.user?.role || (isModerator ? 'HOST' : 'PARTICIPANT');
 
     const updatedPoll = await updatePollStatus({
       meetingId,
       pollId,
       status,
       actorId,
+      actorData: {
+        name: actorName,
+        role: actorRole,
+      },
     });
 
     return successResponse(res, `Poll status updated to ${status}`, { poll: updatedPoll });

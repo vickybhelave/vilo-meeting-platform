@@ -19,6 +19,9 @@ import {
   UserCheck,
   Share2,
   PhoneOff,
+  Grid,
+  MessageSquare,
+  MessageSquareOff,
 } from 'lucide-react';
 import UserAvatar from './UserAvatar.jsx';
 
@@ -26,14 +29,17 @@ export const InMeetingParticipantsDrawer = ({
   isOpen,
   onClose,
   localUser,
-  role = 'attendee', // 'host' | 'co-host' | 'attendee'
+  role = 'PARTICIPANT', // 'HOST' | 'CO_HOST' | 'PARTICIPANT'
   remoteParticipants = new Map(),
   waitingParticipants = [],
   isMeetingLocked = false,
   screenShareAllowed = true,
+  chatAllowed = true,
+  waitingRoomEnabled = false,
   isLocalAudioMuted,
   isLocalVideoMuted,
   isLocalHandRaised,
+  handRaisedOrderMap = new Map(),
   onAdmit,
   onReject,
   onAdmitAll,
@@ -44,22 +50,28 @@ export const InMeetingParticipantsDrawer = ({
   onRemoveCoHost,
   onLockMeeting,
   onToggleScreenSharePermission,
+  onToggleChatPermission,
+  onToggleWaitingRoom,
+  onOpenBreakoutRooms,
+  onTransferHost,
   onEndMeetingForAll,
   onLowerHand,
 }) => {
   const [activeMenuSocketId, setActiveMenuSocketId] = useState(null);
+  const [confirmEndAll, setConfirmEndAll] = useState(false);
+  const [confirmRemoveTarget, setConfirmRemoveTarget] = useState(null);
 
   if (!isOpen) return null;
 
-  const isHost = role === 'host';
-  const isCoHost = role === 'co-host';
+  const isHost = role === 'HOST' || role === 'host';
+  const isCoHost = role === 'CO_HOST' || role === 'co-host';
   const canModerate = isHost || isCoHost;
 
   const remoteList = Array.from(remoteParticipants.values());
   const totalLiveCount = 1 + remoteList.length;
 
   return (
-    <aside className="w-80 sm:w-96 bg-slate-900 border-l border-slate-800 flex flex-col justify-between h-full z-40 animate-fadeIn">
+    <aside className="w-80 sm:w-96 my-2 sm:my-3 mr-2 sm:mr-3 bg-[#1e1f20] border border-white/10 rounded-3xl flex flex-col justify-between h-[calc(100%-1rem)] sm:h-[calc(100%-1.5rem)] z-40 animate-fadeIn overflow-hidden shadow-2xl shrink-0">
       {/* Header */}
       <div className="p-4 border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -117,11 +129,56 @@ export const InMeetingParticipantsDrawer = ({
                 </button>
               )}
 
+              {/* Chat Permission (Host only) */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleChatPermission?.(!chatAllowed)}
+                  className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                    !chatAllowed
+                      ? 'bg-amber-600/20 text-amber-300 border border-amber-600/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                  title={chatAllowed ? 'Click to disable chat for participants' : 'Click to enable chat for everyone'}
+                >
+                  {chatAllowed ? <MessageSquare className="w-3.5 h-3.5" /> : <MessageSquareOff className="w-3.5 h-3.5 text-amber-400" />}
+                  <span>{chatAllowed ? 'Chat: ON' : 'Chat: Host Only'}</span>
+                </button>
+              )}
+
+              {/* Waiting Room Toggle (Host only) */}
+              {isHost && (
+                <button
+                  type="button"
+                  onClick={() => onToggleWaitingRoom?.(!waitingRoomEnabled)}
+                  className={`p-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                    waitingRoomEnabled
+                      ? 'bg-indigo-600/20 text-indigo-300 border border-indigo-600/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>{waitingRoomEnabled ? 'Wait Room: ON' : 'Wait Room: OFF'}</span>
+                </button>
+              )}
+
+              {/* Breakout Rooms Button (Host only) */}
+              {isHost && onOpenBreakoutRooms && (
+                <button
+                  type="button"
+                  onClick={onOpenBreakoutRooms}
+                  className="p-2 rounded-xl text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-600/40 flex items-center gap-2 transition cursor-pointer"
+                >
+                  <Grid className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>Breakout Rooms</span>
+                </button>
+              )}
+
               {/* Mute All */}
               <button
                 type="button"
                 onClick={onMuteAll}
-                className="p-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 transition cursor-pointer col-span-2 sm:col-span-1"
+                className="p-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-2 transition cursor-pointer"
               >
                 <MicOff className="w-3.5 h-3.5 text-rose-400" />
                 <span>Mute All</span>
@@ -129,18 +186,41 @@ export const InMeetingParticipantsDrawer = ({
 
               {/* End Meeting for All (Host only) */}
               {isHost && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (window.confirm('Are you sure you want to end the meeting for all participants?')) {
-                      onEndMeetingForAll();
-                    }
-                  }}
-                  className="p-2 rounded-xl text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 border border-rose-800 flex items-center gap-2 transition cursor-pointer col-span-2 sm:col-span-1"
-                >
-                  <PhoneOff className="w-3.5 h-3.5 text-rose-500" />
-                  <span>End for All</span>
-                </button>
+                <div className="col-span-2 sm:col-span-1">
+                  {!confirmEndAll ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEndAll(true)}
+                      className="w-full p-2 rounded-xl text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 border border-rose-800 flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <PhoneOff className="w-3.5 h-3.5 text-rose-500" />
+                      <span>End for All</span>
+                    </button>
+                  ) : (
+                    <div className="p-2 rounded-xl bg-rose-950/90 border border-rose-700 space-y-1.5 animate-fadeIn">
+                      <p className="text-[11px] text-rose-300 font-semibold text-center">End for everyone?</p>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmEndAll(false);
+                            onEndMeetingForAll();
+                          }}
+                          className="flex-1 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-bold cursor-pointer"
+                        >
+                          Yes, End
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmEndAll(false)}
+                          className="flex-1 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[10px] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -229,8 +309,9 @@ export const InMeetingParticipantsDrawer = ({
 
             <div className="flex items-center gap-2 text-slate-400 shrink-0">
               {isLocalHandRaised && (
-                <span title="Hand Raised" className="text-amber-400 animate-bounce">
-                  <Hand className="w-3.5 h-3.5" />
+                <span title="Hand Raised" className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 bg-amber-400/20 px-2 py-0.5 rounded-full">
+                  <Hand className="w-3 h-3 fill-current" />
+                  <span>#{handRaisedOrderMap.get('local') || 1}</span>
                 </span>
               )}
               {isLocalAudioMuted ? (
@@ -249,9 +330,9 @@ export const InMeetingParticipantsDrawer = ({
           {/* Remote Attendees */}
           {remoteList.map((p) => {
             const u = p.user || {};
-            const participantRole = u.role || 'attendee';
-            const isAttendeeHost = participantRole === 'host';
-            const isAttendeeCoHost = participantRole === 'co-host';
+            const participantRole = u.role || 'PARTICIPANT';
+            const isAttendeeHost = participantRole === 'HOST' || participantRole === 'host';
+            const isAttendeeCoHost = participantRole === 'CO_HOST' || participantRole === 'co-host';
             const menuOpen = activeMenuSocketId === p.socketId;
 
             return (
@@ -283,8 +364,9 @@ export const InMeetingParticipantsDrawer = ({
 
                 <div className="flex items-center gap-2 text-slate-400 shrink-0">
                   {u.isHandRaised && (
-                    <span title="Hand Raised" className="text-amber-400 animate-bounce">
-                      <Hand className="w-3.5 h-3.5" />
+                    <span title="Hand Raised" className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 bg-amber-400/20 px-2 py-0.5 rounded-full">
+                      <Hand className="w-3 h-3 fill-current" />
+                      <span>#{handRaisedOrderMap.get(p.socketId) || 1}</span>
                     </span>
                   )}
 
@@ -361,6 +443,21 @@ export const InMeetingParticipantsDrawer = ({
                             </button>
                           )}
 
+                          {/* Transfer Host (HOST ONLY) */}
+                          {isHost && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onTransferHost?.(p.socketId, u.userId);
+                                setActiveMenuSocketId(null);
+                              }}
+                              className="w-full text-left p-2 rounded-xl hover:bg-slate-800 text-amber-300 hover:text-white flex items-center gap-2 cursor-pointer"
+                            >
+                              <Crown className="w-3.5 h-3.5 text-amber-400" />
+                              <span>Make Host</span>
+                            </button>
+                          )}
+
                           {isHost && isAttendeeCoHost && (
                             <button
                               type="button"
@@ -376,19 +473,42 @@ export const InMeetingParticipantsDrawer = ({
                           )}
 
                           {/* Remove from meeting */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (window.confirm(`Remove ${u.name || 'participant'} from this meeting?`)) {
-                                onRemoveParticipant(p.socketId);
-                              }
-                              setActiveMenuSocketId(null);
-                            }}
-                            className="w-full text-left p-2 rounded-xl hover:bg-rose-950/60 text-rose-400 flex items-center gap-2 cursor-pointer"
-                          >
-                            <UserX className="w-3.5 h-3.5" />
-                            <span>Remove</span>
-                          </button>
+                          {confirmRemoveTarget !== p.socketId ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveTarget(p.socketId)}
+                              className="w-full text-left p-2 rounded-xl hover:bg-rose-950/60 text-rose-400 flex items-center gap-2 cursor-pointer"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          ) : (
+                            <div className="p-2 rounded-xl bg-rose-950/90 border border-rose-800 space-y-1.5 animate-fadeIn">
+                              <p className="text-[10px] text-rose-300 font-semibold text-center truncate">
+                                Remove {u.name || 'user'}?
+                              </p>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onRemoveParticipant(p.socketId);
+                                    setConfirmRemoveTarget(null);
+                                    setActiveMenuSocketId(null);
+                                  }}
+                                  className="flex-1 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-bold cursor-pointer"
+                                >
+                                  Yes
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveTarget(null)}
+                                  className="flex-1 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[10px] cursor-pointer"
+                                >
+                                  No
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

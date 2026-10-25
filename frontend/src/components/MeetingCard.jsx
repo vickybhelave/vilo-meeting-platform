@@ -29,6 +29,7 @@ export const MeetingCard = ({
   const isHost = meeting.hostId === currentUser?.firebaseUid;
   const isCancelled = meeting.status === 'cancelled';
   const isCompleted = isRecent || meeting.status === 'completed';
+  const isMissed = Boolean(meeting.isMissed);
 
   const handleCopyCode = (e) => {
     e.stopPropagation();
@@ -48,7 +49,9 @@ export const MeetingCard = ({
   return (
     <div
       className={`bg-white dark:bg-slate-900 border rounded-2xl p-5 transition-all duration-200 flex flex-col justify-between group shadow-sm hover:shadow-lg hover:shadow-indigo-500/5 ${
-        isToday && !isCancelled && !isCompleted
+        isMissed
+          ? 'border-rose-200/80 dark:border-rose-900/50 bg-rose-50/15 dark:bg-rose-950/10'
+          : isToday && !isCancelled && !isCompleted
           ? 'border-indigo-500/60 dark:border-indigo-500/40 ring-1 ring-indigo-500/20'
           : isCancelled
           ? 'border-rose-200 dark:border-rose-950 opacity-70'
@@ -61,7 +64,9 @@ export const MeetingCard = ({
           <div className="flex items-center gap-3 min-w-0">
             <div
               className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold shrink-0 ${
-                isCancelled
+                isMissed
+                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-500'
+                  : isCancelled
                   ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-500'
                   : isToday && !isCompleted
                   ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
@@ -92,7 +97,9 @@ export const MeetingCard = ({
           <div className="flex items-center gap-1.5 shrink-0 text-xs font-semibold">
             <span
               className={`w-2 h-2 rounded-full ${
-                isCancelled
+                isMissed
+                  ? 'bg-rose-500'
+                  : isCancelled
                   ? 'bg-rose-500'
                   : isToday && !isCompleted
                   ? 'bg-indigo-600 animate-pulse'
@@ -103,7 +110,9 @@ export const MeetingCard = ({
             />
             <span
               className={
-                isCancelled
+                isMissed
+                  ? 'text-rose-600 dark:text-rose-400 font-bold'
+                  : isCancelled
                   ? 'text-rose-600 dark:text-rose-400'
                   : isToday && !isCompleted
                   ? 'text-indigo-600 dark:text-indigo-400'
@@ -112,7 +121,7 @@ export const MeetingCard = ({
                   : 'text-emerald-600 dark:text-emerald-400'
               }
             >
-              {isCancelled ? 'Cancelled' : isToday && !isCompleted ? 'Today' : isCompleted ? 'Completed' : 'Upcoming'}
+              {isMissed ? 'Missed' : isCancelled ? 'Cancelled' : isToday && !isCompleted ? 'Today' : isCompleted ? 'Completed' : 'Upcoming'}
             </span>
           </div>
         </div>

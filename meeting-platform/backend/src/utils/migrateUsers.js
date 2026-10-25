@@ -179,6 +179,31 @@ export const migrateAndSyncUsers = async () => {
     logger.warn(`[User Migration] Invitation scan note: ${err.message}`);
   }
 
+  // 4. Authoritative Role Migration: Ensure Super Admin is set and legacy admin roles are removed
+  try {
+    const superAdminEmail = (process.env.SUPER_ADMIN_EMAIL || 'bhelavevicky66@gmail.com').toLowerCase().trim();
+    if (superAdminEmail) {
+      const saResult = await User.updateMany(
+        { email: superAdminEmail },
+        { $set: { role: 'superadmin' } }
+      );
+      if (saResult.modifiedCount > 0) {
+        logger.info(`[User Migration] Granted 'superadmin' role to designated Super Admin: ${superAdminEmail}`);
+      }
+    }
+
+    // Safely migrate any remaining legacy 'admin' accounts to 'user' (never superadmin)
+    const legacyResult = await User.updateMany(
+      { role: 'admin', email: { $ne: superAdminEmail } },
+      { $set: { role: 'user' } }
+    );
+    if (legacyResult.modifiedCount > 0) {
+      logger.info(`[User Migration] Migrated ${legacyResult.modifiedCount} legacy 'admin' accounts to 'user'`);
+    }
+  } catch (roleErr) {
+    logger.warn(`[User Migration] Role migration note: ${roleErr.message}`);
+  }
+
   stats.totalRegistered = await User.countDocuments();
   logger.info(`[User Migration] Completed successfully. Total registered users in directory: ${stats.totalRegistered}`);
   return stats;

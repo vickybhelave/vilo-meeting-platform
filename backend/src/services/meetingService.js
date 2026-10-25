@@ -8,6 +8,7 @@ import {
   sendMeetingInvitationsEmail,
   sendMeetingCancellationEmail,
   sendMeetingUpdateEmail,
+  sendMissedMeetingEmail,
   getMeetingEmailLogs,
 } from './emailService.js';
 import {
@@ -413,41 +414,13 @@ export const scheduleMeetingRecord = async (
 
   // Send single invitation batch for the series (only for online meetings with invitees)
   let emailDeliveryStats = { total: 0, sent: 0, failed: 0, details: [] };
-  if (isOnlineMeeting && Array.isArray(invitees) && invitees.length > 0) {
-    await createInvitations(primaryMeeting, invitees, host);
-    try {
-      emailDeliveryStats = await sendMeetingInvitationsEmail(primaryMeeting, invitees, host);
-    } catch (err) {
-      console.error('[MeetingService] Email delivery error:', err);
-    }
-  }
-
-  // Dispatch in-app meeting invitation notifications to invitees
   if (Array.isArray(invitees) && invitees.length > 0) {
-    const inviteTimeStr = primaryMeeting.startTime
-      ? new Date(primaryMeeting.startTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })
-      : '';
-    for (const p of initialParticipants) {
-      if (p.userId && p.userId !== host.firebaseUid) {
-        createNotification({
-          userId: p.userId,
-          userEmail: p.email,
-          type: 'meeting_invitation',
-          title: 'Meeting Invitation',
-          message: `“${host.name} invited you to join ‘${primaryMeeting.title}’.”`,
-          itemType: primaryMeeting.eventType || 'meeting',
-          itemId: primaryMeeting.meetingId,
-          itemDate: primaryMeeting.startTime,
-          itemTimeStr: inviteTimeStr,
-          meetingId: primaryMeeting.meetingId,
-          meetingTitle: primaryMeeting.title,
-          actor: {
-            userId: host.firebaseUid,
-            name: host.name,
-            email: host.email,
-            photo: host.profilePhoto || '',
-          },
-        }).catch((err) => console.warn('[MeetingService] Invitation notification notice:', err.message));
+    await createInvitations(primaryMeeting, invitees, host);
+    if (isOnlineMeeting) {
+      try {
+        emailDeliveryStats = await sendMeetingInvitationsEmail(primaryMeeting, invitees, host);
+      } catch (err) {
+        console.error('[MeetingService] Email delivery error:', err);
       }
     }
   }
@@ -478,9 +451,17 @@ export const createInvitations = async (meeting, invitees, sender) => {
   for (const inv of invitees) {
     const recipientEmail = (typeof inv === 'string' ? inv : inv.email)?.trim().toLowerCase();
     const recipientName = typeof inv === 'object' && inv.name ? inv.name : recipientEmail.split('@')[0];
-    const recipientUserId = typeof inv === 'object' && inv.firebaseUid ? inv.firebaseUid : '';
+    let recipientUserId = typeof inv === 'object' && inv.firebaseUid ? inv.firebaseUid : '';
 
     if (!recipientEmail || recipientEmail === sender.email.toLowerCase()) continue;
+
+    // Resolve recipientUserId if missing
+    if (!recipientUserId && connected) {
+      try {
+        const u = await User.findOne({ email: recipientEmail }).lean();
+        if (u) recipientUserId = u.firebaseUid;
+      } catch (e) {}
+    }
 
     const invData = {
       meetingId: meeting._id,
@@ -506,6 +487,7 @@ export const createInvitations = async (meeting, invitees, sender) => {
       createdAt: new Date(),
     };
 
+    let savedInvId = null;
     if (connected) {
       // Check if invitation already exists to prevent duplicate spam
       const existing = await Invitation.findOne({
@@ -513,22 +495,35 @@ export const createInvitations = async (meeting, invitees, sender) => {
         'receiver.email': recipientEmail,
       });
       if (!existing) {
-        await Invitation.create(invData);
+        const createdInv = await Invitation.create(invData);
+        savedInvId = createdInv ? createdInv._id : null;
+      } else {
+        savedInvId = existing._id;
       }
     } else {
+      const memId = 'inv_' + Date.now() + Math.random().toString(36).substring(2, 6);
       inMemoryInvitations.push({
-        _id: 'inv_' + Date.now() + Math.random().toString(36).substring(2, 6),
+        _id: memId,
         ...invData,
       });
+      savedInvId = memId;
     }
 
-    // Trigger notification to invitee
+    const inviteTimeStr = meeting.startTime
+      ? new Date(meeting.startTime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })
+      : '';
+
+    // Trigger ONE authoritative invitation notification to invitee
     await createNotification({
       userId: recipientUserId,
       userEmail: recipientEmail,
-      type: 'invitation_received',
-      title: 'Meeting Invitation Received',
-      message: `${sender.name} invited you to "${meeting.title}".`,
+      type: 'meeting_invitation',
+      title: 'Meeting Invitation',
+      message: `“${sender.name} invited you to join ‘${meeting.title}’.”`,
+      itemType: meeting.eventType || 'meeting',
+      itemId: meeting.meetingId,
+      itemDate: meeting.startTime,
+      itemTimeStr: inviteTimeStr,
       meetingId: meeting.meetingId || meeting._id,
       meetingTitle: meeting.title,
       actor: {
@@ -537,8 +532,12 @@ export const createInvitations = async (meeting, invitees, sender) => {
         email: sender.email,
         photo: sender.profilePhoto || '',
       },
-      metadata: { meetingCode: meeting.meetingCode, scheduledDate: meeting.scheduledDate },
-    });
+      metadata: {
+        invitationId: savedInvId ? String(savedInvId) : null,
+        meetingCode: meeting.meetingCode,
+        scheduledDate: meeting.scheduledDate,
+      },
+    }).catch((err) => console.warn('[MeetingService] Invitation notification notice:', err.message));
   }
 };
 
@@ -556,47 +555,59 @@ export const getUserMeetings = async (userId, userEmail) => {
 
   // Helper to determine if a meeting was missed by the current user
   const evaluateIsMissed = (m, acceptedIds) => {
+    if (m.status === 'cancelled') return false;
+
     const isHost =
       m.hostId === userId ||
       m.host?.userId === userId ||
       (normEmail &&
         (m.hostEmail?.toLowerCase() === normEmail || m.host?.email?.toLowerCase() === normEmail));
-    if (isHost || m.status === 'cancelled') return false;
-
-    const mIdStr = String(m._id || '');
-    const mCodeStr = String(m.meetingCode || '');
-    const mCanonicalId = String(m.meetingId || '');
-
-    const hasAcceptedInvite =
-      (mIdStr && acceptedIds.has(mIdStr)) ||
-      (mCodeStr && acceptedIds.has(mCodeStr)) ||
-      (mCanonicalId && acceptedIds.has(mCanonicalId));
 
     const participant = Array.isArray(m.participants)
       ? m.participants.find(
           (p) =>
-            (userId && p.userId === userId) ||
+            (userId && (p.userId === userId || p._id === userId)) ||
             (normEmail && p.email?.toLowerCase().trim() === normEmail)
         )
       : null;
 
-    const isAccepted = hasAcceptedInvite || participant?.invitationStatus === 'accepted';
-    if (!isAccepted) return false;
+    // If an attendee explicitly declined, they didn't miss it
+    if (participant?.invitationStatus === 'declined') return false;
 
-    // Check if user ever joined
-    const hasJoined = Boolean(
-      participant?.joinedAt ||
-      participant?.sessionId ||
-      participant?.leftAt
-    );
+    // Check if current user joined
+    let hasJoined = false;
+    if (isHost) {
+      const hostP = Array.isArray(m.participants)
+        ? m.participants.find(
+            (p) =>
+              p.role === 'host' ||
+              (userId && (p.userId === userId || p._id === userId)) ||
+              (normEmail && p.email?.toLowerCase().trim() === normEmail)
+          )
+        : null;
+      hasJoined = Boolean(hostP?.joinedAt || hostP?.sessionId || hostP?.leftAt);
+    } else {
+      hasJoined = Boolean(participant?.joinedAt || participant?.sessionId || participant?.leftAt);
+    }
+
     if (hasJoined) return false;
 
-    // Invitation accepted, but user never joined and meeting has concluded or elapsed
+    // Meeting timing calculation
     const mStart = new Date(m.startTime || m.startDateTime || m.scheduledDate).getTime();
-    const mEnd = new Date(
-      m.endTime || m.endDateTime || mStart + (Number(m.durationMinutes) || 45) * 60000
-    ).getTime();
-    const isPast = mEnd < now.getTime() || m.status === 'completed';
+    if (isNaN(mStart)) return false;
+
+    const durationMs = (Number(m.durationMinutes) || 45) * 60000;
+    const mEnd = new Date(m.endTime || m.endDateTime || (mStart + durationMs)).getTime();
+
+    const hasAnyJoined =
+      Array.isArray(m.participants) &&
+      m.participants.some((p) => Boolean(p.joinedAt || p.sessionId || p.leftAt));
+
+    const nowMs = now.getTime();
+    const isPast =
+      m.status === 'completed' ||
+      nowMs >= mEnd ||
+      (nowMs >= mStart + 15 * 60000 && m.status !== 'ongoing' && !hasAnyJoined);
 
     return isPast;
   };
@@ -625,6 +636,8 @@ export const getUserMeetings = async (userId, userEmail) => {
     const filter = {
       $or: [
         { hostId: userId },
+        { 'host.userId': userId },
+        ...(normEmail ? [{ hostEmail: normEmail }, { 'host.email': normEmail }] : []),
         { 'participants.userId': userId },
         ...(normEmail ? [{ 'participants.email': normEmail }] : []),
         ...(acceptedMeetingIds.size > 0
@@ -638,6 +651,20 @@ export const getUserMeetings = async (userId, userEmail) => {
     };
 
     const all = await Meeting.find(filter).sort({ scheduledDate: -1 }).lean();
+
+    // Auto-expire stale past upcoming meetings that were never started
+    for (const m of all) {
+      if (m.status === 'upcoming') {
+        const mStart = new Date(m.startTime || m.startDateTime || m.scheduledDate).getTime();
+        const durationMs = (Number(m.durationMinutes) || 45) * 60000;
+        const mEnd = new Date(m.endTime || m.endDateTime || (mStart + durationMs)).getTime();
+        if (now.getTime() > mEnd) {
+          m.status = 'completed';
+          if (!m.endTime) m.endTime = new Date(mEnd);
+          Meeting.updateOne({ _id: m._id }, { $set: { status: 'completed', endTime: m.endTime } }).catch(() => {});
+        }
+      }
+    }
 
     // Reconcile and auto-expire stale ongoing meetings with 0 live participants
     const liveChecker = getLiveMeetingChecker();
@@ -707,6 +734,19 @@ export const getUserMeetings = async (userId, userEmail) => {
       acceptedMeetingIdsMem.has(String(m.meetingId)) ||
       acceptedMeetingIdsMem.has(String(m.meetingCode))
   );
+
+  // Auto-expire stale past upcoming meetings that were never started
+  for (const m of userMeetings) {
+    if (m.status === 'upcoming') {
+      const mStart = new Date(m.startTime || m.startDateTime || m.scheduledDate).getTime();
+      const durationMs = (Number(m.durationMinutes) || 45) * 60000;
+      const mEnd = new Date(m.endTime || m.endDateTime || (mStart + durationMs)).getTime();
+      if (now.getTime() > mEnd) {
+        m.status = 'completed';
+        if (!m.endTime) m.endTime = new Date(mEnd);
+      }
+    }
+  }
 
   const liveCheckerMem = getLiveMeetingChecker();
   if (liveCheckerMem) {
@@ -860,6 +900,90 @@ export const getMeetingByIdOrCode = async (identifier) => {
 };
 
 /**
+ * Helper to fetch all previously invited participants for a meeting,
+ * querying both meeting.participants and the Invitation collection,
+ * preserving RSVP/decline status, and excluding the host.
+ */
+export const getAllMeetingInvitees = async (meeting) => {
+  if (!meeting) return [];
+  const { connected } = getDbStatus();
+  const inviteeMap = new Map(); // key: email or userId
+
+  const hostEmail = (meeting.hostEmail || meeting.host?.email || '').toLowerCase().trim();
+  const hostUid = meeting.hostId || meeting.host?.userId || '';
+
+  // 1. Collect from meeting.participants
+  if (Array.isArray(meeting.participants)) {
+    meeting.participants.forEach((p) => {
+      const email = (p.email || '').toLowerCase().trim();
+      const userId = p.userId || '';
+      const key = email || userId;
+      if (!key) return;
+      if (email && email === hostEmail) return;
+      if (userId && userId === hostUid) return;
+      if (p.role === 'host') return;
+
+      inviteeMap.set(key, {
+        userId,
+        email,
+        name: p.name || (email ? email.split('@')[0] : 'Participant'),
+        role: p.role || 'attendee',
+        invitationStatus: p.invitationStatus || 'pending',
+      });
+    });
+  }
+
+  // 2. Collect from Invitation records for this meeting
+  let invitations = [];
+  if (connected) {
+    try {
+      invitations = await Invitation.find({
+        $or: [
+          { meetingId: meeting._id },
+          { meetingIdString: meeting.meetingId },
+        ],
+      }).lean();
+    } catch (e) {
+      console.warn(`[MeetingService] Failed to load invitations: ${e.message}`);
+    }
+  } else {
+    invitations = inMemoryInvitations.filter(
+      (inv) =>
+        String(inv.meetingId) === String(meeting._id) ||
+        inv.meetingIdString === meeting.meetingId
+    );
+  }
+
+  for (const inv of invitations) {
+    const email = (inv.receiver?.email || '').toLowerCase().trim();
+    const userId = inv.receiver?.userId || '';
+    const key = email || userId;
+    if (!key) continue;
+    if (email && email === hostEmail) continue;
+    if (userId && userId === hostUid) continue;
+
+    if (inviteeMap.has(key)) {
+      const existing = inviteeMap.get(key);
+      if (inv.status) {
+        existing.invitationStatus = inv.status; // preserves 'declined', 'accepted', 'pending'
+      }
+      if (!existing.userId && userId) existing.userId = userId;
+      if (!existing.name && inv.receiver?.name) existing.name = inv.receiver.name;
+    } else {
+      inviteeMap.set(key, {
+        userId,
+        email,
+        name: inv.receiver?.name || (email ? email.split('@')[0] : 'Participant'),
+        role: 'attendee',
+        invitationStatus: inv.status || 'pending',
+      });
+    }
+  }
+
+  return Array.from(inviteeMap.values());
+};
+
+/**
  * Update Meeting Settings (ONLY HOST)
  * Supports scope: 'this' | 'following' | 'all'
  */
@@ -956,6 +1080,19 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
     }
   }
 
+  // If meeting schedule/time changed, reset missed-meeting check so it schedules for new end time
+  if (updates.startTime || updates.scheduledDate || updates.endTime || durationMinutes !== undefined) {
+    updates.missedCheckProcessed = false;
+    updates.missedCheckProcessedAt = null;
+    if (Array.isArray(meeting.participants)) {
+      updates.participants = meeting.participants.map((p) => ({
+        ...p,
+        missedEmailSent: false,
+        missedEmailSentAt: null,
+      }));
+    }
+  }
+
   // Type-specific updates
   if (eventType !== undefined) updates.eventType = eventType;
   if (goalStatus !== undefined) updates.goalStatus = goalStatus;
@@ -1009,6 +1146,83 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
 
   const meetingStartTime = new Date(meeting.startTime || meeting.scheduledDate);
   const isRecurring = Boolean(meeting.isRecurring || meeting.seriesId);
+
+  // Determine if important scheduling details were updated
+  const isScheduleChanged = Boolean(
+    updates.scheduledDate ||
+    updates.startTime ||
+    updates.endTime ||
+    updates.durationMinutes ||
+    updates.title ||
+    updates.externalMeetingUrl ||
+    updates.passcode ||
+    updates.location
+  );
+
+  // Helper to notify all invitees about reschedule/update
+  const dispatchRescheduleNotifications = async (updatedMeeting) => {
+    if (!isScheduleChanged) return;
+
+    const targetDate = updatedMeeting.startTime || updatedMeeting.scheduledDate || meetingStartTime;
+    const isEventType = (updatedMeeting.eventType || meeting.eventType) === 'event';
+    const notifType = isEventType ? 'event_updated' : 'meeting_rescheduled';
+    const notifTitle = isEventType ? 'Event Updated' : 'Meeting Rescheduled';
+
+    const updateToken = `upd_${updatedMeeting.meetingId || updatedMeeting._id}_${Date.now()}`;
+    const allInvitees = await getAllMeetingInvitees(updatedMeeting);
+
+    const timeZone = updatedMeeting.timeZone || 'UTC';
+    const dateStr = new Date(targetDate).toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: timeZone !== 'UTC' ? timeZone : undefined,
+    });
+    const startTimeStr = new Date(targetDate).toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: timeZone !== 'UTC' ? timeZone : undefined,
+    });
+
+    for (const invitee of allInvitees) {
+      const isDeclined = invitee.invitationStatus === 'declined';
+      const msg = isEventType
+        ? `'${updatedMeeting.title}' schedule has been updated.`
+        : isDeclined
+        ? `'${updatedMeeting.title}' has been rescheduled to ${dateStr} at ${startTimeStr}. Note: You previously declined this invitation.`
+        : `'${updatedMeeting.title}' has been rescheduled to ${dateStr} at ${startTimeStr}.`;
+
+      createNotification({
+        userId: invitee.userId,
+        userEmail: invitee.email,
+        type: notifType,
+        title: isDeclined ? 'Meeting Rescheduled (Previously Declined)' : notifTitle,
+        message: msg,
+        itemType: isEventType ? 'event' : 'meeting',
+        itemId: updatedMeeting.meetingId,
+        itemDate: targetDate,
+        meetingId: updatedMeeting.meetingId,
+        meetingTitle: updatedMeeting.title,
+        actor: { userId: hostUid, name: updatedMeeting.hostName, email: updatedMeeting.hostEmail },
+        metadata: {
+          invitationStatus: invitee.invitationStatus || 'pending',
+          previousStatus: invitee.invitationStatus || 'pending',
+          updateToken,
+          scheduledDate: targetDate,
+        },
+      });
+    }
+
+    sendMeetingUpdateEmail(
+      updatedMeeting,
+      { name: updatedMeeting.hostName, email: updatedMeeting.hostEmail },
+      { updateToken, allInvitees }
+    ).catch((err) =>
+      console.error('[MeetingService] Reschedule update email failed:', err.message)
+    );
+  };
 
   // Handle scope for recurring meetings
   if (isRecurring && meeting.seriesId && scope !== 'this') {
@@ -1069,8 +1283,10 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
       });
     }
 
+    const seriesRepresentative = { ...meeting, ...updates };
+    await dispatchRescheduleNotifications(seriesRepresentative);
     emitCalendarUpdate({ type: 'updated', meetingId: meeting.meetingId, seriesId: meeting.seriesId, scope });
-    return { ...meeting, ...updates };
+    return seriesRepresentative;
   }
 
   // Single event edit (scope === 'this')
@@ -1080,36 +1296,7 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
 
   if (connected) {
     const updated = await Meeting.findByIdAndUpdate(meeting._id, { $set: updates }, { new: true }).lean();
-    if (updates.scheduledDate || updates.startTime || updates.externalMeetingUrl) {
-      const targetDate = updates.scheduledDate || updates.startTime || meeting.startTime;
-      const isEventType = (updates.eventType || meeting.eventType) === 'event';
-      const notifType = isEventType ? 'event_updated' : 'meeting_updated';
-      const notifTitle = isEventType ? 'Event Updated' : 'Meeting Updated';
-      const notifMessage = isEventType
-        ? `'${meeting.title}' schedule has been updated.`
-        : `'${meeting.title}' has been rescheduled.`;
-
-      meeting.participants?.forEach((p) => {
-        if (p.userId !== hostUid) {
-          createNotification({
-            userId: p.userId,
-            userEmail: p.email,
-            type: notifType,
-            title: notifTitle,
-            message: notifMessage,
-            itemType: isEventType ? 'event' : 'meeting',
-            itemId: meeting.meetingId,
-            itemDate: targetDate,
-            meetingId: meeting.meetingId,
-            meetingTitle: meeting.title,
-            actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
-          });
-        }
-      });
-      sendMeetingUpdateEmail(updated, { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
-        console.error('[MeetingService] Update email failed:', err.message)
-      );
-    }
+    await dispatchRescheduleNotifications(updated);
     emitCalendarUpdate({ type: 'updated', meetingId: updated.meetingId, meeting: updated, scope: 'this' });
     return updated;
   }
@@ -1122,36 +1309,7 @@ export const updateMeetingRecord = async (meetingIdOrCode, hostUid, updatePayloa
       ...inMemoryMeetings[memIdx],
       ...updates,
     };
-    if (updates.scheduledDate || updates.startTime || updates.externalMeetingUrl) {
-      const targetDate = updates.scheduledDate || updates.startTime || meeting.startTime;
-      const isEventType = (updates.eventType || meeting.eventType) === 'event';
-      const notifType = isEventType ? 'event_updated' : 'meeting_updated';
-      const notifTitle = isEventType ? 'Event Updated' : 'Meeting Updated';
-      const notifMessage = isEventType
-        ? `'${meeting.title}' schedule has been updated.`
-        : `'${meeting.title}' has been rescheduled.`;
-
-      meeting.participants?.forEach((p) => {
-        if (p.userId !== hostUid) {
-          createNotification({
-            userId: p.userId,
-            userEmail: p.email,
-            type: notifType,
-            title: notifTitle,
-            message: notifMessage,
-            itemType: isEventType ? 'event' : 'meeting',
-            itemId: meeting.meetingId,
-            itemDate: targetDate,
-            meetingId: meeting.meetingId,
-            meetingTitle: meeting.title,
-            actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
-          });
-        }
-      });
-      sendMeetingUpdateEmail(inMemoryMeetings[memIdx], { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
-        console.error('[MeetingService] Update email failed:', err.message)
-      );
-    }
+    await dispatchRescheduleNotifications(inMemoryMeetings[memIdx]);
     emitCalendarUpdate({ type: 'updated', meetingId: inMemoryMeetings[memIdx].meetingId, meeting: inMemoryMeetings[memIdx], scope: 'this' });
     return inMemoryMeetings[memIdx];
   }
@@ -1218,26 +1376,57 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid, { scope = 't
   const meetingStartTime = new Date(meeting.startTime || meeting.scheduledDate);
   const isRecurring = Boolean(meeting.isRecurring || meeting.seriesId);
 
-  const notifyCancelled = (cancelledCount = 1) => {
-    meeting.participants?.forEach((p) => {
-      if (p.userId !== hostUid) {
-        createNotification({
-          userId: p.userId,
-          userEmail: p.email,
-          type: 'meeting_cancelled',
-          title: 'Meeting Cancelled',
-          message: `'${meeting.title}' has been cancelled by the host.`,
-          meetingId: meeting.meetingId,
-          meetingTitle: meeting.title,
-          itemType: meeting.eventType || 'meeting',
-          itemId: meeting.meetingId,
-          itemDate: meetingStartTime,
-          actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
-        });
-      }
+  const notifyCancelled = async (cancelledCount = 1) => {
+    const cancelToken = `cancel_${meeting.meetingId || meeting._id}_${Date.now()}`;
+    const allInvitees = await getAllMeetingInvitees(meeting);
+    const timeZone = meeting.timeZone || 'UTC';
+    const origDateStr = new Date(meetingStartTime).toLocaleDateString('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: timeZone !== 'UTC' ? timeZone : undefined,
+    });
+    const origTimeStr = new Date(meetingStartTime).toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: timeZone !== 'UTC' ? timeZone : undefined,
     });
 
-    sendMeetingCancellationEmail(meeting, { name: meeting.hostName, email: meeting.hostEmail }).catch((err) =>
+    for (const invitee of allInvitees) {
+      const isDeclined = invitee.invitationStatus === 'declined';
+      const cancelMsg = isDeclined
+        ? `'${meeting.title}' (originally scheduled for ${origDateStr} at ${origTimeStr}) has been cancelled by the host.`
+        : `'${meeting.title}', originally scheduled for ${origDateStr} at ${origTimeStr}, has been cancelled by the host.`;
+
+      createNotification({
+        userId: invitee.userId,
+        userEmail: invitee.email,
+        type: 'meeting_cancelled',
+        title: 'Meeting Cancelled',
+        message: cancelMsg,
+        meetingId: meeting.meetingId,
+        meetingTitle: meeting.title,
+        itemType: meeting.eventType || 'meeting',
+        itemId: meeting.meetingId,
+        itemDate: meetingStartTime,
+        actor: { userId: hostUid, name: meeting.hostName, email: meeting.hostEmail },
+        metadata: {
+          cancelToken,
+          originalDate: meetingStartTime,
+          invitationStatus: invitee.invitationStatus || 'pending',
+          previousStatus: invitee.invitationStatus || 'pending',
+          cancellationDetails: 'Cancelled by organizer',
+        },
+      });
+    }
+
+    sendMeetingCancellationEmail(
+      meeting,
+      { name: meeting.hostName, email: meeting.hostEmail },
+      { cancelToken, allInvitees, cancellationReason: 'Cancelled by organizer' }
+    ).catch((err) =>
       console.error('[MeetingService] Cancellation email failed:', err.message)
     );
     emitCalendarUpdate({ type: 'cancelled', meetingId: meeting.meetingId, meetingIdOrCode, seriesId: meeting.seriesId, scope });
@@ -1253,9 +1442,9 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid, { scope = 't
     }
 
     if (connected) {
-      const res = await Meeting.updateMany(filter, { $set: { status: 'cancelled' } });
+      const res = await Meeting.updateMany(filter, { $set: { status: 'cancelled', missedCheckProcessed: true } });
       notifyCancelled(res.modifiedCount || 1);
-      return { ...meeting, status: 'cancelled', cancelledCount: res.modifiedCount };
+      return { ...meeting, status: 'cancelled', missedCheckProcessed: true, cancelledCount: res.modifiedCount };
     }
 
     let cancelledCount = 0;
@@ -1268,19 +1457,20 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid, { scope = 't
             : mStart.getTime() >= Date.now() - 60000;
         if (matches) {
           m.status = 'cancelled';
+          m.missedCheckProcessed = true;
           cancelledCount++;
         }
       }
     });
     notifyCancelled(cancelledCount);
-    return { ...meeting, status: 'cancelled', cancelledCount };
+    return { ...meeting, status: 'cancelled', missedCheckProcessed: true, cancelledCount };
   }
 
   // Single occurrence cancellation
   if (connected) {
     const cancelled = await Meeting.findByIdAndUpdate(
       meeting._id,
-      { $set: { status: 'cancelled' } },
+      { $set: { status: 'cancelled', missedCheckProcessed: true } },
       { new: true }
     ).lean();
     notifyCancelled(1);
@@ -1292,11 +1482,13 @@ export const cancelMeetingRecord = async (meetingIdOrCode, hostUid, { scope = 't
   );
   if (memIdx !== -1) {
     inMemoryMeetings[memIdx].status = 'cancelled';
+    inMemoryMeetings[memIdx].missedCheckProcessed = true;
     notifyCancelled(1);
     return inMemoryMeetings[memIdx];
   }
 
   meeting.status = 'cancelled';
+  meeting.missedCheckProcessed = true;
   notifyCancelled(1);
   return meeting;
 };
@@ -1470,10 +1662,47 @@ export const respondToInvitation = async (invitationId, status, user) => {
   let invitation = null;
 
   if (connected) {
-    invitation = await Invitation.findOne({
-      _id: invitationId,
-      $or: [{ 'receiver.email': email }, { 'receiver.userId': user.firebaseUid }],
-    });
+    try {
+      invitation = await Invitation.findOne({
+        _id: invitationId,
+        $or: [{ 'receiver.email': email }, { 'receiver.userId': user.firebaseUid }],
+      });
+    } catch (e) {}
+
+    // Check if invitationId is a Notification ID
+    if (!invitation) {
+      try {
+        const notifDoc = await Notification.findOne({
+          _id: invitationId,
+          $or: [{ userId: user.firebaseUid }, { userEmail: email }],
+        });
+        if (notifDoc) {
+          const invIdFromNotif = notifDoc.metadata?.invitationId;
+          if (invIdFromNotif) {
+            try {
+              invitation = await Invitation.findOne({
+                _id: invIdFromNotif,
+                $or: [{ 'receiver.email': email }, { 'receiver.userId': user.firebaseUid }],
+              });
+            } catch (e) {}
+          }
+          if (!invitation && notifDoc.meetingId) {
+            invitation = await Invitation.findOne({
+              $or: [{ meetingIdString: notifDoc.meetingId }, { meetingCode: notifDoc.metadata?.meetingCode }],
+              $or: [{ 'receiver.email': email }, { 'receiver.userId': user.firebaseUid }],
+            });
+          }
+        }
+      } catch (e) {}
+    }
+
+    // Check by meetingId directly
+    if (!invitation) {
+      invitation = await Invitation.findOne({
+        $or: [{ meetingIdString: invitationId }, { meetingCode: invitationId }],
+        $or: [{ 'receiver.email': email }, { 'receiver.userId': user.firebaseUid }],
+      });
+    }
 
     if (!invitation) {
       const error = new Error('Invitation not found or unauthorized');
@@ -1484,8 +1713,23 @@ export const respondToInvitation = async (invitationId, status, user) => {
     invitation.status = status;
     await invitation.save();
 
-    // If accepted, add or update user in meeting participants with accepted invitation status
-    if (status === 'accepted' && invitation.meetingId) {
+    // Mark corresponding in-app notification as read and update response status
+    try {
+      const targetMid = invitation.meetingIdString || (invitation.meetingId ? String(invitation.meetingId) : '');
+      if (targetMid) {
+        await Notification.updateMany(
+          {
+            $or: [{ userId: user.firebaseUid }, { userEmail: email }],
+            meetingId: targetMid,
+            type: { $in: ['meeting_invitation', 'invitation_received'] },
+          },
+          { $set: { read: true, 'metadata.invitationStatus': status } }
+        );
+      }
+    } catch (e) {}
+
+    // Update user in meeting participants with response status (accepted or declined)
+    if (invitation.meetingId) {
       if (connected) {
         const meeting = await Meeting.findById(invitation.meetingId);
         if (meeting) {
@@ -1496,7 +1740,7 @@ export const respondToInvitation = async (invitationId, status, user) => {
               (p.email && p.email.toLowerCase() === email)
           );
           if (pIdx >= 0) {
-            meeting.participants[pIdx].invitationStatus = 'accepted';
+            meeting.participants[pIdx].invitationStatus = status; // 'accepted' or 'declined'
             meeting.participants[pIdx].userId = user.firebaseUid;
             meeting.participants[pIdx].name = user.name || meeting.participants[pIdx].name;
           } else {
@@ -1505,7 +1749,7 @@ export const respondToInvitation = async (invitationId, status, user) => {
               email: user.email,
               name: user.name,
               role: 'attendee',
-              invitationStatus: 'accepted',
+              invitationStatus: status,
               status: 'pending',
               joinedAt: null,
             });
@@ -1526,7 +1770,7 @@ export const respondToInvitation = async (invitationId, status, user) => {
               (p.email && p.email.toLowerCase() === email)
           );
           if (pIdx >= 0) {
-            memMeeting.participants[pIdx].invitationStatus = 'accepted';
+            memMeeting.participants[pIdx].invitationStatus = status;
             memMeeting.participants[pIdx].userId = user.firebaseUid;
             memMeeting.participants[pIdx].name = user.name || memMeeting.participants[pIdx].name;
           } else {
@@ -1535,7 +1779,7 @@ export const respondToInvitation = async (invitationId, status, user) => {
               email: user.email,
               name: user.name,
               role: 'attendee',
-              invitationStatus: 'accepted',
+              invitationStatus: status,
               status: 'pending',
               joinedAt: null,
             });
@@ -1580,6 +1824,38 @@ export const respondToInvitation = async (invitationId, status, user) => {
   }
 
   memInv.status = status;
+
+  // Also update memMeeting participants
+  const memMeeting = inMemoryMeetings.find(
+    (m) =>
+      String(m._id) === String(memInv.meetingId) ||
+      m.meetingId === memInv.meetingIdString ||
+      m.meetingCode === memInv.meetingCode
+  );
+  if (memMeeting) {
+    if (!memMeeting.participants) memMeeting.participants = [];
+    const pIdx = memMeeting.participants.findIndex(
+      (p) =>
+        (user.firebaseUid && p.userId === user.firebaseUid) ||
+        (p.email && p.email.toLowerCase() === email)
+    );
+    if (pIdx >= 0) {
+      memMeeting.participants[pIdx].invitationStatus = status;
+      memMeeting.participants[pIdx].userId = user.firebaseUid;
+      memMeeting.participants[pIdx].name = user.name || memMeeting.participants[pIdx].name;
+    } else {
+      memMeeting.participants.push({
+        userId: user.firebaseUid,
+        email: user.email,
+        name: user.name,
+        role: 'attendee',
+        invitationStatus: status,
+        status: 'pending',
+        joinedAt: null,
+      });
+    }
+  }
+
   if (memInv.sender?.userId) {
     createNotification({
       userId: memInv.sender.userId,
@@ -1833,6 +2109,11 @@ export const autoCloseMeetingIfEmpty = async (meetingIdOrCode) => {
       });
     }
   }
+
+  // Trigger missed meeting check after auto-closing empty meeting
+  checkAndDispatchMissedMeetingEmails(meetingIdOrCode).catch((err) => {
+    console.warn(`[MeetingService] Missed email check notice on auto-close for ${meetingIdOrCode}:`, err.message);
+  });
 };
 
 /**
@@ -2251,5 +2532,338 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
 
   return createdMeeting;
 };
+
+/**
+ * Mark a meeting document as having processed its missed-meeting checks
+ */
+const markMeetingMissedCheckProcessed = async (meeting, now = new Date()) => {
+  const { connected } = getDbStatus();
+  if (connected && meeting._id) {
+    try {
+      await Meeting.findByIdAndUpdate(meeting._id, {
+        $set: { missedCheckProcessed: true, missedCheckProcessedAt: now },
+      });
+    } catch (e) {
+      console.warn('[MeetingService] markMeetingMissedCheckProcessed error:', e.message);
+    }
+  }
+
+  const mem = inMemoryMeetings.find((m) => String(m._id) === String(meeting._id) || m.meetingId === meeting.meetingId);
+  if (mem) {
+    mem.missedCheckProcessed = true;
+    mem.missedCheckProcessedAt = now;
+  }
+  if (meeting) {
+    meeting.missedCheckProcessed = true;
+    meeting.missedCheckProcessedAt = now;
+  }
+};
+
+/**
+ * Check and dispatch automatic missed-meeting email notifications for a meeting.
+ *
+ * Rules:
+ * - Only sent to eligible invitees who:
+ *   1. Were invited to this specific meeting
+ *   2. Did NOT join at any point (!joinedAt && !sessionId && !leftAt && status !== 'connected')
+ *   3. Have NOT already received a missed-meeting email for this meeting occurrence
+ * - Never sent to:
+ *   - The meeting host
+ *   - Participants who joined (even if they left early)
+ *   - Users who were never invited
+ *   - Cancelled meetings
+ *   - Meetings that have not yet ended
+ *   - Deliberately declined invitees (invitationStatus === 'declined')
+ *   - Meetings currently active/ongoing with live participants
+ * - Safe retries & persistent deduplication in EmailLog & participant.missedEmailSent
+ */
+export const checkAndDispatchMissedMeetingEmails = async (meetingOrId) => {
+  const { connected } = getDbStatus();
+  const now = new Date();
+
+  let meeting = null;
+  if (typeof meetingOrId === 'string') {
+    meeting = await getMeetingByIdOrCode(meetingOrId);
+  } else if (meetingOrId && typeof meetingOrId === 'object') {
+    meeting = meetingOrId;
+  }
+
+  if (!meeting) {
+    return { skipped: true, reason: 'meeting_not_found', sentCount: 0 };
+  }
+
+  // Skip cancelled meetings
+  if (meeting.status === 'cancelled') {
+    return { skipped: true, reason: 'meeting_cancelled', sentCount: 0 };
+  }
+
+  // Skip tasks, goals, or items without video meeting
+  if (meeting.eventType === 'task' || meeting.eventType === 'goal') {
+    return { skipped: true, reason: 'not_a_meeting', sentCount: 0 };
+  }
+
+  // Dynamic scheduled end time calculation
+  const mStart = new Date(meeting.startTime || meeting.startDateTime || meeting.scheduledDate);
+  if (isNaN(mStart.getTime())) {
+    return { skipped: true, reason: 'invalid_start_time', sentCount: 0 };
+  }
+
+  const durationMs = (Number(meeting.durationMinutes) || 45) * 60000;
+  const mEnd = meeting.endTime ? new Date(meeting.endTime) : new Date(mStart.getTime() + durationMs);
+
+  // Check if meeting has ended (either status is completed or current time >= scheduled end time)
+  const isCompleted = meeting.status === 'completed';
+  if (!isCompleted && now.getTime() < mEnd.getTime()) {
+    // Meeting has not ended yet
+    return { skipped: true, reason: 'meeting_not_ended_yet', sentCount: 0 };
+  }
+
+  // Check if meeting runs longer than scheduled and is still active with live participants
+  const liveChecker = getLiveMeetingChecker();
+  const canonicalMeetingId = meeting.meetingId || meeting.meetingCode || String(meeting._id || '');
+  const liveCount = liveChecker
+    ? Math.max(
+        meeting.meetingId ? liveChecker.getLiveCount(meeting.meetingId) : 0,
+        meeting.meetingCode ? liveChecker.getLiveCount(meeting.meetingCode) : 0,
+        canonicalMeetingId ? liveChecker.getLiveCount(canonicalMeetingId) : 0
+      )
+    : 0;
+
+  if (meeting.status === 'ongoing' || liveCount > 0) {
+    // Meeting is still active; defer missed email check until it actually ends
+    return { skipped: true, reason: 'meeting_still_active', liveCount, sentCount: 0 };
+  }
+
+  // Resolve host identifier to never send to the host
+  const hostUid = meeting.hostId || meeting.host?.userId || '';
+  const hostEmail = (meeting.hostEmail || meeting.host?.email || '').toLowerCase().trim();
+  const hostName = meeting.hostName || meeting.host?.name || 'Organizer';
+
+  // Retrieve all valid invitees
+  const allInvitees = await getAllMeetingInvitees(meeting);
+  if (!allInvitees || allInvitees.length === 0) {
+    await markMeetingMissedCheckProcessed(meeting, now);
+    return { processed: true, sentCount: 0, reason: 'no_invitees' };
+  }
+
+  let sentCount = 0;
+  const updatedParticipants = Array.isArray(meeting.participants) ? [...meeting.participants] : [];
+
+  for (const invitee of allInvitees) {
+    const email = (invitee.email || '').toLowerCase().trim();
+    const uid = invitee.userId || '';
+
+    // 1. Never send to the host
+    if ((email && email === hostEmail) || (uid && uid === hostUid) || invitee.role === 'host') {
+      continue;
+    }
+
+    // 2. Do not send to deliberately declined invitees
+    if (invitee.invitationStatus === 'declined') {
+      continue;
+    }
+
+    // 3. Find participant record in meeting.participants to verify attendance
+    const pIdx = updatedParticipants.findIndex(
+      (p) =>
+        (uid && (p.userId === uid || p._id === uid)) ||
+        (email && p.email?.toLowerCase().trim() === email)
+    );
+    const existingP = pIdx >= 0 ? updatedParticipants[pIdx] : null;
+
+    // Check if participant joined at any point
+    const hasJoined = Boolean(
+      existingP &&
+        (existingP.joinedAt ||
+          existingP.sessionId ||
+          existingP.leftAt ||
+          existingP.status === 'connected')
+    );
+
+    if (hasJoined) {
+      // Participant attended the meeting (even if left early)
+      continue;
+    }
+
+    // 4. Check if missed email was already sent
+    if (existingP?.missedEmailSent) {
+      continue;
+    }
+
+    // 5. Check user email notification preferences
+    if (uid) {
+      let userDoc = null;
+      if (connected) {
+        try {
+          userDoc = await User.findOne({ firebaseUid: uid }).lean();
+        } catch (_) {}
+      } else {
+        userDoc = inMemoryUsers.get(uid);
+      }
+      if (userDoc?.preferences?.notifications?.email === false) {
+        continue;
+      }
+    }
+
+    // 6. Send missed meeting email
+    try {
+      const emailResult = await sendMissedMeetingEmail({
+        meeting,
+        participant: {
+          name: invitee.name || (email ? email.split('@')[0] : 'Participant'),
+          email,
+          userId: uid,
+        },
+        hostName,
+        hostEmail,
+        isMeetingAvailable: false,
+      });
+
+      if (emailResult?.success || emailResult?.deliveryResult?.success) {
+        sentCount++;
+
+        // Update participant in meeting
+        if (pIdx >= 0) {
+          updatedParticipants[pIdx].missedEmailSent = true;
+          updatedParticipants[pIdx].missedEmailSentAt = now;
+        } else {
+          updatedParticipants.push({
+            userId: uid,
+            email,
+            name: invitee.name || (email ? email.split('@')[0] : 'Participant'),
+            role: 'attendee',
+            status: 'disconnected',
+            missedEmailSent: true,
+            missedEmailSentAt: now,
+          });
+        }
+
+        // Create in-app notification
+        createNotification({
+          userId: uid,
+          userEmail: email,
+          type: 'meeting_missed',
+          title: `You Missed: ${meeting.title}`,
+          message: `You missed the scheduled meeting "${meeting.title}" organized by ${hostName}.`,
+          meetingId: meeting.meetingId || String(meeting._id || ''),
+          meetingTitle: meeting.title,
+          itemType: 'meeting',
+          itemId: meeting.meetingId || String(meeting._id || ''),
+          itemDate: mStart,
+          actor: { userId: hostUid, name: hostName, email: hostEmail },
+        });
+      }
+    } catch (sendErr) {
+      console.error(`[MeetingService] Error sending missed email to ${email}:`, sendErr.message);
+    }
+  }
+
+  // Update meeting record with updated participant statuses and mark missedCheckProcessed = true
+  if (connected && meeting._id) {
+    try {
+      await Meeting.findByIdAndUpdate(meeting._id, {
+        $set: {
+          participants: updatedParticipants,
+          missedCheckProcessed: true,
+          missedCheckProcessedAt: now,
+        },
+      });
+    } catch (saveErr) {
+      console.warn(`[MeetingService] Failed to save missedCheckProcessed status: ${saveErr.message}`);
+    }
+  }
+
+  const memIdx = inMemoryMeetings.findIndex(
+    (m) => String(m._id) === String(meeting._id) || m.meetingId === meeting.meetingId
+  );
+  if (memIdx >= 0) {
+    inMemoryMeetings[memIdx].participants = updatedParticipants;
+    inMemoryMeetings[memIdx].missedCheckProcessed = true;
+    inMemoryMeetings[memIdx].missedCheckProcessedAt = now;
+  }
+  if (meeting) {
+    meeting.participants = updatedParticipants;
+    meeting.missedCheckProcessed = true;
+    meeting.missedCheckProcessedAt = now;
+  }
+
+  return { processed: true, sentCount };
+};
+
+/**
+ * Persistent Background Scheduler for Missed Meeting Checks
+ * Runs every 60s and on server restart/boot to process any pending missed meetings.
+ */
+export const processScheduledMissedMeetings = async () => {
+  const { connected } = getDbStatus();
+  const now = new Date();
+  let processedCount = 0;
+  let totalSent = 0;
+
+  try {
+    let candidateMeetings = [];
+
+    if (connected) {
+      candidateMeetings = await Meeting.find({
+        status: { $ne: 'cancelled' },
+        missedCheckProcessed: { $ne: true },
+        $or: [
+          { status: 'completed' },
+          { startTime: { $lte: now } },
+          { scheduledDate: { $lte: now } },
+        ],
+      }).lean();
+    } else {
+      candidateMeetings = inMemoryMeetings.filter((m) => {
+        if (m.status === 'cancelled') return false;
+        if (m.missedCheckProcessed === true) return false;
+        const mStart = new Date(m.startTime || m.startDateTime || m.scheduledDate);
+        return m.status === 'completed' || (!isNaN(mStart.getTime()) && mStart.getTime() <= now.getTime());
+      });
+    }
+
+    for (const candidate of candidateMeetings) {
+      const mStart = new Date(candidate.startTime || candidate.startDateTime || candidate.scheduledDate);
+      if (isNaN(mStart.getTime())) continue;
+
+      const durationMs = (Number(candidate.durationMinutes) || 45) * 60000;
+      const mEnd = candidate.endTime ? new Date(candidate.endTime) : new Date(mStart.getTime() + durationMs);
+
+      // Check if scheduled end time has arrived or status is completed
+      if (candidate.status !== 'completed' && now.getTime() < mEnd.getTime()) {
+        // Scheduled meeting end time has not arrived yet
+        continue;
+      }
+
+      // Check if meeting runs longer than scheduled and is still active with live participants
+      const liveChecker = getLiveMeetingChecker();
+      const canonicalId = candidate.meetingId || candidate.meetingCode || String(candidate._id || '');
+      const liveCount = liveChecker
+        ? Math.max(
+            candidate.meetingId ? liveChecker.getLiveCount(candidate.meetingId) : 0,
+            candidate.meetingCode ? liveChecker.getLiveCount(candidate.meetingCode) : 0,
+            canonicalId ? liveChecker.getLiveCount(canonicalId) : 0
+          )
+        : 0;
+
+      if (candidate.status === 'ongoing' || liveCount > 0) {
+        // Still active; wait until meeting finishes
+        continue;
+      }
+
+      // Process missed meeting emails
+      const res = await checkAndDispatchMissedMeetingEmails(candidate);
+      if (res.processed) {
+        processedCount++;
+        totalSent += res.sentCount || 0;
+      }
+    }
+  } catch (err) {
+    console.error('[MeetingService] Error during processScheduledMissedMeetings:', err.message);
+  }
+
+  return { processedCount, totalSent };
+};
+
 
 

@@ -6,6 +6,7 @@ export const useMeetings = () => {
     today: [],
     upcoming: [],
     recent: [],
+    missed: [],
     all: [],
   });
   const [invitations, setInvitations] = useState({
@@ -28,7 +29,7 @@ export const useMeetings = () => {
       ]);
 
       setMeetings(
-        meetingsData || { today: [], upcoming: [], recent: [], all: [] }
+        meetingsData || { today: [], upcoming: [], recent: [], missed: [], all: [] }
       );
 
       // Handle array or categorized object
@@ -80,8 +81,8 @@ export const useMeetings = () => {
     return updated;
   };
 
-  const cancelMeeting = async (id) => {
-    const cancelled = await meetingService.cancelMeeting(id);
+  const cancelMeeting = async (id, options = {}) => {
+    const cancelled = await meetingService.cancelMeeting(id, options);
     await fetchMeetings();
     return cancelled;
   };

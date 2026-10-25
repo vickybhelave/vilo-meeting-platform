@@ -16,7 +16,7 @@ const meetingSchema = new mongoose.Schema(
     },
     meetingUrl: {
       type: String,
-      required: true,
+      default: '',
     },
     title: {
       type: String,
@@ -55,6 +55,46 @@ const meetingSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    timeZone: {
+      type: String,
+      default: 'UTC',
+    },
+    meetingProvider: {
+      type: String,
+      enum: ['builtin', 'google_meet', 'zoom', 'external', 'none'],
+      default: 'builtin',
+    },
+    externalMeetingUrl: {
+      type: String,
+      default: '',
+    },
+    sendReminders: {
+      type: Boolean,
+      default: true,
+    },
+    reminderMinutesBefore: {
+      type: Number,
+      default: 10,
+    },
+    reminderSent: {
+      type: Boolean,
+      default: false,
+    },
+    reminderSentAt: {
+      type: Date,
+    },
+    reminders: {
+      type: [
+        {
+          minutesBefore: { type: Number, default: 10 },
+          unit: { type: String, enum: ['minute', 'hour', 'day'], default: 'minute' },
+          value: { type: Number, default: 10 },
+          sent: { type: Boolean, default: false },
+          sentAt: { type: Date, default: null },
+        },
+      ],
+      default: [{ minutesBefore: 10, unit: 'minute', value: 10, sent: false }],
+    },
     scheduledDate: {
       type: Date,
       required: true,
@@ -65,6 +105,12 @@ const meetingSchema = new mongoose.Schema(
       required: true,
     },
     endTime: {
+      type: Date,
+    },
+    startDateTime: {
+      type: Date,
+    },
+    endDateTime: {
       type: Date,
     },
     durationMinutes: {
@@ -80,6 +126,143 @@ const meetingSchema = new mongoose.Schema(
       enum: ['upcoming', 'ongoing', 'completed', 'cancelled'],
       default: 'upcoming',
       index: true,
+    },
+    privacy: {
+      type: String,
+      enum: ['default', 'public', 'busy_only', 'private'],
+      default: 'default',
+    },
+    eventType: {
+      type: String,
+      enum: ['meeting', 'goal', 'task', 'event', 'focus', 'booking'],
+      default: 'meeting',
+      index: true,
+    },
+    // Goal-specific metadata
+    goalStatus: {
+      type: String,
+      enum: ['not_started', 'in_progress', 'completed'],
+      default: 'not_started',
+    },
+    progress: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+    goalCategory: {
+      type: String,
+      default: '',
+    },
+    // Task-specific metadata
+    taskStatus: {
+      type: String,
+      enum: ['pending', 'completed'],
+      default: 'pending',
+    },
+    priority: {
+      type: String,
+      enum: ['low', 'medium', 'high'],
+      default: 'medium',
+    },
+    dueDate: {
+      type: Date,
+      default: null,
+    },
+    completedAt: {
+      type: Date,
+      default: null,
+    },
+    // General Event metadata
+    location: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    hasVideoMeeting: {
+      type: Boolean,
+      default: false,
+    },
+    // Focus Time / Busy metadata
+    availabilityStatus: {
+      type: String,
+      enum: ['busy', 'available'],
+      default: 'busy',
+    },
+    isPrivate: {
+      type: Boolean,
+      default: true,
+    },
+    color: {
+      type: String,
+      default: '#0284c7',
+    },
+    isRecurring: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    seriesId: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    seriesMeetingCode: {
+      type: String,
+      default: null,
+    },
+    seriesMeetingId: {
+      type: String,
+      default: null,
+    },
+    recurrenceRule: {
+      pattern: {
+        type: String,
+        enum: ['none', 'daily', 'weekday', 'weekly', 'biweekly', 'monthly', 'yearly', 'custom'],
+        default: 'none',
+      },
+      interval: {
+        type: Number,
+        default: 1,
+      },
+      unit: {
+        type: String,
+        enum: ['day', 'week', 'month', 'year'],
+        default: 'week',
+      },
+      daysOfWeek: {
+        type: [Number],
+        default: [],
+      },
+      endType: {
+        type: String,
+        enum: ['never', 'date', 'count'],
+        default: 'never',
+      },
+      endDate: {
+        type: Date,
+        default: null,
+      },
+      count: {
+        type: Number,
+        default: null,
+      },
+      summary: {
+        type: String,
+        default: '',
+      },
+    },
+    occurrenceIndex: {
+      type: Number,
+      default: 0,
+    },
+    totalOccurrences: {
+      type: Number,
+      default: 1,
+    },
+    isException: {
+      type: Boolean,
+      default: false,
     },
     settings: {
       waitingRoom: {
@@ -102,12 +285,75 @@ const meetingSchema = new mongoose.Schema(
     participants: [
       {
         userId: String,
-        email: String,
+        email: { type: String, lowercase: true, trim: true },
         name: String,
+        photo: { type: String, default: '' },
         role: { type: String, default: 'attendee' },
-        joinedAt: { type: Date, default: Date.now },
+        invitationStatus: {
+          type: String,
+          enum: ['pending', 'accepted', 'declined', 'sent'],
+          default: 'sent',
+        },
+        reminderStatus: {
+          type: String,
+          enum: ['pending', 'sent', 'failed'],
+          default: 'pending',
+        },
+        status: {
+          type: String,
+          enum: ['pending', 'connected', 'disconnected', 'left'],
+          default: 'pending',
+        },
+        joinedAt: { type: Date },
+        leftAt: { type: Date },
+        lastHeartbeatAt: { type: Date },
+        sessionId: { type: String },
+        missedEmailSent: { type: Boolean, default: false },
+        missedEmailSentAt: { type: Date, default: null },
+        createdAt: { type: Date, default: Date.now },
       },
     ],
+    recordings: [
+      {
+        id: String,
+        title: String,
+        duration: Number,
+        size: Number,
+        mimeType: String,
+        blobUrl: String,
+        createdAt: { type: Date, default: Date.now },
+        recordedBy: {
+          userId: String,
+          name: String,
+        },
+      },
+    ],
+    transcripts: [
+      {
+        id: String,
+        speaker: String,
+        speakerId: String,
+        text: String,
+        timestamp: { type: Date, default: Date.now },
+      },
+    ],
+    aiSummary: {
+      summary: { type: String, default: '' },
+      keyPoints: { type: [String], default: [] },
+      decisions: { type: [String], default: [] },
+      actionItems: { type: [String], default: [] },
+      questions: { type: [String], default: [] },
+      generatedAt: { type: Date },
+    },
+    missedCheckProcessed: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    missedCheckProcessedAt: {
+      type: Date,
+      default: null,
+    },
     createdAt: {
       type: Date,
       default: Date.now,
@@ -117,6 +363,13 @@ const meetingSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+meetingSchema.index({ hostId: 1, scheduledDate: -1 });
+meetingSchema.index({ 'host.userId': 1, scheduledDate: -1 });
+meetingSchema.index({ 'participants.userId': 1, scheduledDate: -1 });
+meetingSchema.index({ 'participants.email': 1, scheduledDate: -1 });
+meetingSchema.index({ status: 1, scheduledDate: -1 });
+meetingSchema.index({ seriesId: 1, startTime: 1 });
 
 export const inMemoryMeetings = [];
 

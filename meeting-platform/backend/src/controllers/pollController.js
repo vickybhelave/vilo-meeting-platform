@@ -10,11 +10,14 @@ import { getMeetingByIdOrCode } from '../services/meetingService.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 import { logger } from '../utils/logger.js';
 
+/**
+ * Check if the user is a host or co-host for the meeting
+ */
 const checkModeratorPermission = async (meetingId, userId) => {
   if (!userId) return false;
   try {
     const meeting = await getMeetingByIdOrCode(meetingId);
-    if (!meeting) return true;
+    if (!meeting) return true; // Ad-hoc / in-memory meetings allow creator
     const hostId = meeting.hostId || meeting.host?.userId;
     if (hostId && hostId === userId) return true;
     if (Array.isArray(meeting.coHosts) && meeting.coHosts.includes(userId)) return true;
@@ -25,6 +28,11 @@ const checkModeratorPermission = async (meetingId, userId) => {
   }
 };
 
+/**
+ * @desc    Get all polls for a meeting
+ * @route   GET /api/polls/:meetingId
+ * @access  Public / Protected (participants or guests)
+ */
 export const getMeetingPolls = async (req, res) => {
   try {
     const { meetingId } = req.params;
@@ -39,6 +47,11 @@ export const getMeetingPolls = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Create a new poll
+ * @route   POST /api/polls/:meetingId
+ * @access  Host or Co-Host
+ */
 export const createMeetingPoll = async (req, res) => {
   try {
     const { meetingId } = req.params;
@@ -49,6 +62,8 @@ export const createMeetingPoll = async (req, res) => {
       isAnonymous = false,
       showResultsLive = true,
       allowChangeVote = false,
+      closingMode = 'manual',
+      durationMinutes = null,
       status = 'active',
     } = req.body;
 
@@ -65,6 +80,8 @@ export const createMeetingPoll = async (req, res) => {
       isAnonymous,
       showResultsLive,
       allowChangeVote,
+      closingMode,
+      durationMinutes,
       status,
       createdBy: {
         userId,
@@ -81,6 +98,11 @@ export const createMeetingPoll = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Submit or update a vote
+ * @route   POST /api/polls/:meetingId/:pollId/vote
+ * @access  Public / Participants
+ */
 export const submitVote = async (req, res) => {
   try {
     const { meetingId, pollId } = req.params;
@@ -110,17 +132,29 @@ export const submitVote = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Update poll status (launch or close)
+ * @route   PATCH /api/polls/:meetingId/:pollId/status
+ * @access  Host or Co-Host or Poll Creator
+ */
 export const changePollStatus = async (req, res) => {
   try {
     const { meetingId, pollId } = req.params;
     const { status } = req.body;
     const actorId = req.user?.firebaseUid || req.body.userId;
+    const actorName = req.user?.name || req.body.userName || 'Host';
+    const isModerator = await checkModeratorPermission(meetingId, actorId);
+    const actorRole = req.user?.role || (isModerator ? 'HOST' : 'PARTICIPANT');
 
     const updatedPoll = await updatePollStatus({
       meetingId,
       pollId,
       status,
       actorId,
+      actorData: {
+        name: actorName,
+        role: actorRole,
+      },
     });
 
     return successResponse(res, `Poll status updated to ${status}`, { poll: updatedPoll });
@@ -130,6 +164,11 @@ export const changePollStatus = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Toggle live result visibility
+ * @route   PATCH /api/polls/:meetingId/:pollId/visibility
+ * @access  Host or Co-Host
+ */
 export const toggleResultVisibility = async (req, res) => {
   try {
     const { meetingId, pollId } = req.params;
@@ -150,6 +189,11 @@ export const toggleResultVisibility = async (req, res) => {
   }
 };
 
+/**
+ * @desc    Delete a poll
+ * @route   DELETE /api/polls/:meetingId/:pollId
+ * @access  Host or Co-Host
+ */
 export const removePoll = async (req, res) => {
   try {
     const { meetingId, pollId } = req.params;

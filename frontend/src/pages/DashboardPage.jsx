@@ -195,6 +195,73 @@ export const DashboardPage = () => {
       );
   }, [allList, currentTime]);
 
+  // 4. Missed Meetings (scheduled in past/elapsed and current user never joined)
+  const missedList = useMemo(() => {
+    const uid = user?.firebaseUid || user?.uid || user?._id;
+    const uEmail = (user?.email || '').toLowerCase().trim();
+    const nowMs = currentTime.getTime();
+
+    return allList
+      .filter((m) => {
+        if (m.isMissed) return true;
+        if (m.status === 'cancelled') return false;
+
+        const isHost =
+          m.hostId === uid ||
+          m.host?.userId === uid ||
+          (uEmail && (m.hostEmail?.toLowerCase() === uEmail || m.host?.email?.toLowerCase() === uEmail));
+
+        const participant = Array.isArray(m.participants)
+          ? m.participants.find(
+              (p) =>
+                (uid && (p.userId === uid || p._id === uid)) ||
+                (uEmail && p.email?.toLowerCase().trim() === uEmail)
+            )
+          : null;
+
+        if (participant?.invitationStatus === 'declined') return false;
+
+        let hasJoined = false;
+        if (isHost) {
+          const hostP = Array.isArray(m.participants)
+            ? m.participants.find(
+                (p) =>
+                  p.role === 'host' ||
+                  (uid && (p.userId === uid || p._id === uid)) ||
+                  (uEmail && p.email?.toLowerCase().trim() === uEmail)
+              )
+            : null;
+          hasJoined = Boolean(hostP?.joinedAt || hostP?.sessionId || hostP?.leftAt);
+        } else {
+          hasJoined = Boolean(participant?.joinedAt || participant?.sessionId || participant?.leftAt);
+        }
+
+        if (hasJoined) return false;
+
+        const startMs = new Date(m.startTime || m.startDateTime || m.scheduledDate).getTime();
+        if (isNaN(startMs)) return false;
+
+        const durationMs = (Number(m.durationMinutes) || 45) * 60000;
+        const endMs = new Date(m.endTime || m.endDateTime || (startMs + durationMs)).getTime();
+
+        const hasAnyJoined =
+          Array.isArray(m.participants) &&
+          m.participants.some((p) => Boolean(p.joinedAt || p.sessionId || p.leftAt));
+
+        const isPast =
+          m.status === 'completed' ||
+          nowMs >= endMs ||
+          (nowMs >= startMs + 15 * 60000 && m.status !== 'ongoing' && !hasAnyJoined);
+
+        return isPast;
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.startTime || b.scheduledDate).getTime() -
+          new Date(a.startTime || a.scheduledDate).getTime()
+      );
+  }, [allList, currentTime, user]);
+
   // Dynamic greeting
   const greeting = useMemo(() => {
     const hour = currentTime.getHours();
@@ -315,7 +382,7 @@ export const DashboardPage = () => {
     }
   };
 
-  // Filtered list based on active tab (yesterday, today, ongoing) and search query
+  // Filtered list based on active tab (yesterday, today, ongoing, missed) and search query
   const displayedMeetings = useMemo(() => {
     let base = [];
     if (activeTab === 'yesterday') {
@@ -324,6 +391,8 @@ export const DashboardPage = () => {
       base = todayList;
     } else if (activeTab === 'ongoing') {
       base = ongoingList;
+    } else if (activeTab === 'missed') {
+      base = missedList;
     }
     if (!filterQuery.trim()) return base;
     const q = filterQuery.toLowerCase().trim();
@@ -333,7 +402,7 @@ export const DashboardPage = () => {
         m.meetingCode?.toLowerCase().includes(q) ||
         m.hostName?.toLowerCase().includes(q)
     );
-  }, [activeTab, yesterdayList, todayList, ongoingList, filterQuery]);
+  }, [activeTab, yesterdayList, todayList, ongoingList, missedList, filterQuery]);
 
   return (
     <div className="space-y-8 max-w-7xl mx-auto pb-16 font-sans">
@@ -693,6 +762,30 @@ export const DashboardPage = () => {
                 {ongoingList.length}
               </span>
             </button>
+
+            {/* Option 4: Missed Calls */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('missed')}
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                activeTab === 'missed'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <span>Missed</span>
+              <span
+                className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                  activeTab === 'missed'
+                    ? 'bg-white/20 text-white'
+                    : missedList.length > 0
+                    ? 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-bold'
+                    : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {missedList.length}
+              </span>
+            </button>
           </div>
 
           {/* Quick Filter Input + Layout Toggle */}
@@ -753,6 +846,8 @@ export const DashboardPage = () => {
                   ? 'No meetings from yesterday'
                   : activeTab === 'today'
                   ? 'No meetings scheduled for today'
+                  : activeTab === 'missed'
+                  ? 'No missed meetings'
                   : 'No meetings currently on-going'}
               </h3>
               <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
@@ -762,6 +857,8 @@ export const DashboardPage = () => {
                   ? 'There were no recorded meetings on yesterday.'
                   : activeTab === 'ongoing'
                   ? 'There are no active live sessions at this moment. You can start an instant meeting or join an existing call.'
+                  : activeTab === 'missed'
+                  ? 'Great job! You have attended all your scheduled meetings.'
                   : 'Get started by creating an instant meeting or planning a scheduled session.'}
               </p>
             </div>
@@ -798,7 +895,19 @@ export const DashboardPage = () => {
                 let isEnded = false;
                 let isLive = false;
 
-                if (isCancelled) {
+                const itemIsMissed =
+                  Boolean(item.isMissed) ||
+                  missedList.some(
+                    (m) =>
+                      (m._id && m._id === item._id) ||
+                      (m.meetingId && m.meetingId === item.meetingId) ||
+                      (m.meetingCode && m.meetingCode === item.meetingCode)
+                  );
+
+                if (itemIsMissed) {
+                  statusBadgeText = 'Missed';
+                  statusBadgeClass = 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60 font-bold';
+                } else if (isCancelled) {
                   statusBadgeText = 'Cancelled';
                   statusBadgeClass = 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/60';
                 } else if (item.status === 'completed' || nowMs > endMs) {
@@ -964,10 +1073,20 @@ export const DashboardPage = () => {
               {displayedMeetings.map((m) => (
                 <MeetingCard
                   key={m._id || m.meetingId || m.meetingCode}
-                  meeting={m}
+                  meeting={{
+                    ...m,
+                    isMissed:
+                      Boolean(m.isMissed) ||
+                      missedList.some(
+                        (ml) =>
+                          (ml._id && ml._id === m._id) ||
+                          (ml.meetingId && ml.meetingId === m.meetingId) ||
+                          (ml.meetingCode && ml.meetingCode === m.meetingCode)
+                      ),
+                  }}
                   currentUser={user}
                   isToday={activeTab === 'today'}
-                  isRecent={activeTab === 'yesterday'}
+                  isRecent={activeTab === 'yesterday' || activeTab === 'missed'}
                   onJoin={handleJoin}
                   onDetails={setDetailsMeeting}
                   onEdit={handleEdit}

@@ -1,16 +1,22 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ShieldCheck, Sparkles, AlertCircle } from 'lucide-react';
+import {
+  Calendar,
+  Users,
+  PieChart,
+  AlertCircle,
+} from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
-import { isFirebaseConfigured } from '../firebase.js';
 import { ViloLogoMark, ViloWingedWordmark } from '../components/ViloLogo.jsx';
+import JoinMeetingModal from '../components/JoinMeetingModal.jsx';
 
 export const LoginPage = () => {
   const { loginWithGoogle, authError } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [showJoinModal, setShowJoinModal] = useState(false);
 
   const handleGoogleClick = async () => {
     setLoading(true);
@@ -26,82 +32,240 @@ export const LoginPage = () => {
     }
   };
 
+  const handleJoinSuccess = (code) => {
+    if (code) {
+      navigate(`/meet/${code}`);
+    }
+  };
+
   return (
-    <div className="w-full bg-slate-900/90 backdrop-blur-xl border border-slate-800 rounded-3xl p-8 sm:p-10 shadow-2xl shadow-indigo-950/40 text-center relative overflow-hidden">
-      {/* Decorative top border gradient */}
-      <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 via-violet-500 to-pink-500" />
-
-      {/* Vilo Brand Icon & Winged Wordmark */}
-      <div className="flex flex-col items-center justify-center mb-6 gap-3">
-        <div className="w-18 h-18 rounded-3xl bg-slate-800/80 border border-slate-700/60 flex items-center justify-center p-3 shadow-2xl shadow-indigo-600/30">
-          <ViloLogoMark className="w-full h-full drop-shadow-md" />
+    <div className="h-screen w-full grid grid-cols-1 lg:grid-cols-2 bg-white dark:bg-[#0c0e14] selection:bg-blue-500 selection:text-white overflow-hidden select-none">
+      {/* ======================================================== */}
+      {/* LEFT COLUMN: Deep Royal Blue Brand & Features Showcase    */}
+      {/* ======================================================== */}
+      <div className="hidden lg:flex flex-col justify-between p-8 xl:p-12 2xl:p-14 relative overflow-hidden bg-gradient-to-br from-[#0a3899] via-[#02257d] to-[#01144a] text-white h-full">
+        {/* Subtle Decorative Dot Matrix in Top-Right */}
+        <div className="absolute top-8 right-8 grid grid-cols-6 gap-2.5 opacity-20 pointer-events-none select-none">
+          {Array.from({ length: 36 }).map((_, i) => (
+            <div key={i} className="w-1.5 h-1.5 rounded-full bg-blue-300" />
+          ))}
         </div>
-        <ViloWingedWordmark
-          className="h-7.5 sm:h-9 w-auto object-contain drop-shadow-md"
-          variant="brand"
-          alt="VILO"
-        />
-      </div>
-      <p className="text-sm text-slate-400 mb-8 max-w-xs mx-auto">
-        Ultra-low latency real-time video meetings & enterprise collaboration
-      </p>
 
-      {/* Error display if any */}
-      {(error || authError) && (
-        <div className="mb-6 p-3.5 rounded-2xl bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs flex items-center gap-2.5 text-left animate-fadeIn">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-          <span>{error || authError}</span>
+        {/* Decorative Wave Glow Elements in Bottom-Right */}
+        <div className="absolute -bottom-24 -right-24 w-[380px] h-[380px] rounded-full bg-blue-500/20 blur-3xl pointer-events-none select-none" />
+        <div className="absolute -bottom-16 -right-16 w-72 h-72 rounded-tl-[160px] bg-gradient-to-tl from-blue-600/30 to-cyan-500/10 pointer-events-none select-none" />
+
+        {/* Top Header Logo in Top-Left */}
+        <div className="flex items-center gap-3 relative z-10 shrink-0">
+          <ViloLogoMark className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 drop-shadow-md" />
+          <ViloWingedWordmark variant="white" className="h-7 sm:h-7.5 w-auto object-contain drop-shadow-sm" />
         </div>
-      )}
 
-      {/* Firebase Status Badge */}
-      <div className="mb-6 inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs bg-slate-800/80 border border-slate-700/60 text-slate-300">
-        <span className={`w-2 h-2 rounded-full ${isFirebaseConfigured ? 'bg-emerald-400 animate-pulse' : 'bg-indigo-400'}`} />
-        <span>{isFirebaseConfigured ? 'Firebase Google Auth Active' : 'Google Auth Ready (Firebase SDK)'}</span>
+        {/* Center Content Block - Left-Aligned exactly as in Reference Image 2 */}
+        <div className="my-auto py-2 relative z-10 max-w-lg">
+          {/* Main Headline */}
+          <h1 className="text-3xl sm:text-[34px] xl:text-[38px] font-extrabold text-white leading-[1.2] mb-6 xl:mb-7 tracking-tight text-left">
+            Everything you need<br />for great meetings
+          </h1>
+
+          {/* 4 Feature Items */}
+          <div className="space-y-4 xl:space-y-5 text-left">
+            {/* Feature 1: Smart Scheduling & Reminders */}
+            <div className="flex items-start gap-4">
+              <div className="w-11 h-11 xl:w-12 xl:h-12 rounded-2xl bg-[#092b77]/90 border border-blue-400/25 flex items-center justify-center shrink-0 shadow-inner">
+                <Calendar className="w-5 h-5 text-white stroke-[1.8]" />
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="text-[15px] xl:text-base font-bold text-white tracking-tight">
+                  Smart Scheduling & Reminders
+                </h3>
+                <p className="text-xs sm:text-[13px] text-blue-200/85 leading-relaxed font-normal">
+                  Schedule meetings and stay on track with timely reminders.
+                </p>
+              </div>
+            </div>
+
+            {/* Feature 2: Real-Time Collaboration */}
+            <div className="flex items-start gap-4">
+              <div className="w-11 h-11 xl:w-12 xl:h-12 rounded-2xl bg-[#092b77]/90 border border-blue-400/25 flex items-center justify-center shrink-0 shadow-inner">
+                <Users className="w-5 h-5 text-white stroke-[1.8]" />
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="text-[15px] xl:text-base font-bold text-white tracking-tight">
+                  Real-Time Collaboration
+                </h3>
+                <p className="text-xs sm:text-[13px] text-blue-200/85 leading-relaxed font-normal">
+                  Chat, share your screen, and collaborate seamlessly.
+                </p>
+              </div>
+            </div>
+
+            {/* Feature 3: AI Meeting Summaries */}
+            <div className="flex items-start gap-4">
+              <div className="w-11 h-11 xl:w-12 xl:h-12 rounded-2xl bg-[#092b77]/90 border border-blue-400/25 flex items-center justify-center shrink-0 shadow-inner">
+                <svg
+                  className="w-5 h-5 text-white stroke-[1.8]"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="16" y1="13" x2="8" y2="13" />
+                  <line x1="16" y1="17" x2="8" y2="17" />
+                  <path d="M10 9l.5-1.5L12 7l-1.5-.5L10 5l-.5 1.5L8 7l1.5.5L10 9z" fill="currentColor" stroke="none" />
+                </svg>
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="text-[15px] xl:text-base font-bold text-white tracking-tight">
+                  AI Meeting Summaries
+                </h3>
+                <p className="text-xs sm:text-[13px] text-blue-200/85 leading-relaxed font-normal">
+                  Get key discussion points, important takeaways, and action items after your meeting.
+                </p>
+              </div>
+            </div>
+
+            {/* Feature 4: Meeting Insights & Attendance */}
+            <div className="flex items-start gap-4">
+              <div className="w-11 h-11 xl:w-12 xl:h-12 rounded-2xl bg-[#092b77]/90 border border-blue-400/25 flex items-center justify-center shrink-0 shadow-inner">
+                <PieChart className="w-5 h-5 text-white stroke-[1.8]" />
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="text-[15px] xl:text-base font-bold text-white tracking-tight">
+                  Meeting Insights & Attendance
+                </h3>
+                <p className="text-xs sm:text-[13px] text-blue-200/85 leading-relaxed font-normal">
+                  Review participant counts, attendance, meeting duration, and meeting history.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Empty bottom space to anchor layout */}
+        <div className="h-4 relative z-10 shrink-0" />
       </div>
 
-      {/* Single Sign-In Action: ONLY Continue with Google */}
-      <div className="space-y-4">
-        <button
-          type="button"
-          onClick={handleGoogleClick}
-          disabled={loading}
-          className="w-full flex items-center justify-center gap-3 py-3.5 px-6 rounded-2xl bg-white hover:bg-slate-50 text-slate-800 font-semibold text-sm transition-all duration-200 shadow-lg shadow-black/20 hover:shadow-indigo-500/10 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed group cursor-pointer"
-        >
-          {loading ? (
-            <LoadingSpinner size="sm" />
-          ) : (
-            <>
-              {/* Google official SVG logo */}
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.66-5.17 3.66-9.12z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.03c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.13C3.27 21.43 7.34 24 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.28 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.58H1.25C.45 8.17 0 9.99 0 12s.45 3.83 1.25 5.42l4.03-3.13z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.27 2.57 1.25 6.58l4.03 3.13c.95-2.83 3.6-4.96 6.72-4.96z"
-                />
-              </svg>
-              <span className="tracking-wide">Continue with Google</span>
-            </>
+      {/* ======================================================== */}
+      {/* RIGHT COLUMN: Clean White Sign-in Console                  */}
+      {/* ======================================================== */}
+      <div className="flex flex-col justify-center items-center px-6 sm:px-12 lg:px-16 py-6 lg:py-8 bg-white dark:bg-[#0c0e14] relative h-full overflow-hidden">
+        <div className="w-full max-w-[380px] sm:max-w-[420px] mx-auto text-center my-auto">
+          {/* Top Centered Brand Logo */}
+          <div className="flex items-center justify-center gap-3 mb-6 sm:mb-7">
+            <ViloLogoMark className="w-12 h-12 sm:w-[50px] sm:h-[50px] shrink-0 drop-shadow-md" />
+            <ViloWingedWordmark variant="brand" className="h-8 sm:h-8.5 w-auto object-contain" />
+          </div>
+
+          {/* Welcome back */}
+          <h2 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 dark:text-white tracking-tight mb-2">
+            Welcome back
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-7 sm:mb-8 font-normal">
+            Sign in to continue to your account
+          </p>
+
+          {/* Error Alert Display */}
+          {(error || authError) && (
+            <div className="mb-5 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 text-xs flex items-center gap-2.5 text-left animate-fadeIn">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
+              <span>{error || authError}</span>
+            </div>
           )}
-        </button>
+
+          {/* Continue with Google Button */}
+          <button
+            type="button"
+            onClick={handleGoogleClick}
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-3.5 py-3.5 px-6 rounded-xl sm:rounded-2xl bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-900 dark:text-white font-bold text-[15px] border-[1.5px] border-slate-300/90 hover:border-slate-400 dark:border-slate-600 dark:hover:border-slate-500 shadow-[0_2px_8px_rgba(0,0,0,0.06)] hover:shadow-[0_4px_16px_rgba(0,0,0,0.1)] transition-all duration-150 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+          >
+            {loading ? (
+              <LoadingSpinner size="sm" />
+            ) : (
+              <>
+                {/* Official Google 4-Color SVG Logo */}
+                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.03h3.88c2.27-2.09 3.66-5.17 3.66-9.12z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.03c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.13C3.27 21.43 7.34 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.58H1.25C.45 8.17 0 9.99 0 12s.45 3.83 1.25 5.42l4.03-3.13z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.34 0 3.27 2.57 1.25 6.58l4.03 3.13c.95-2.83 3.6-4.96 6.72-4.96z"
+                  />
+                </svg>
+                <span>Continue with Google</span>
+              </>
+            )}
+          </button>
+
+          {/* Horizontal Divider with "or" */}
+          <div className="relative my-6 sm:my-7 flex items-center justify-center">
+            <div className="w-full border-t-[1.5px] border-slate-300/80 dark:border-slate-700" />
+            <span className="absolute px-3.5 bg-white dark:bg-[#0c0e14] text-xs text-slate-500 dark:text-slate-400 font-semibold tracking-wider">
+              or
+            </span>
+          </div>
+
+          {/* Secondary Action: Use meeting code to join */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowJoinModal(true)}
+              className="text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition cursor-pointer"
+            >
+              Use meeting code to join
+            </button>
+          </div>
+
+          {/* Footer Terms & Privacy */}
+          <div className="mt-8 sm:mt-10 text-xs text-slate-500 dark:text-slate-400 font-medium space-y-1">
+            <p>By continuing, you agree to VILO's</p>
+            <p>
+              <a
+                href="#terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  alert('VILO Terms of Service: Standard enterprise video conferencing terms apply.');
+                }}
+                className="text-blue-600 hover:underline dark:text-blue-400 font-medium"
+              >
+                Terms of Service
+              </a>
+              {' and '}
+              <a
+                href="#privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  alert('VILO Privacy Policy: We protect your meeting data and identity privacy.');
+                }}
+                className="text-blue-600 hover:underline dark:text-blue-400 font-medium"
+              >
+                Privacy Policy
+              </a>
+            </p>
+          </div>
+        </div>
       </div>
 
-      {/* Security note */}
-      <div className="mt-8 pt-6 border-t border-slate-800/80 flex items-center justify-center gap-2 text-xs text-slate-500">
-        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-        <span>Enterprise single sign-on powered by Firebase & MongoDB</span>
-      </div>
+      {/* Modal for Joining via Meeting Code */}
+      <JoinMeetingModal
+        isOpen={showJoinModal}
+        onClose={() => setShowJoinModal(false)}
+        onJoinSuccess={handleJoinSuccess}
+      />
     </div>
   );
 };

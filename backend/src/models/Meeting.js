@@ -308,6 +308,8 @@ const meetingSchema = new mongoose.Schema(
         leftAt: { type: Date },
         lastHeartbeatAt: { type: Date },
         sessionId: { type: String },
+        missedEmailSent: { type: Boolean, default: false },
+        missedEmailSentAt: { type: Date, default: null },
         createdAt: { type: Date, default: Date.now },
       },
     ],
@@ -342,6 +344,15 @@ const meetingSchema = new mongoose.Schema(
       actionItems: { type: [String], default: [] },
       questions: { type: [String], default: [] },
       generatedAt: { type: Date },
+    },
+    missedCheckProcessed: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    missedCheckProcessedAt: {
+      type: Date,
+      default: null,
     },
     createdAt: {
       type: Date,

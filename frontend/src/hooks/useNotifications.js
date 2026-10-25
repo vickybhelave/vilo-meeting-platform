@@ -2,6 +2,10 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { notificationService } from '../services/notificationService.js';
 import { getSocket, connectSocket } from '../services/socket.js';
 import { useAuth } from './useAuth.js';
+import soundService from '../services/soundService.js';
+
+// Module-level deduplication set shared across all useNotifications hook instances
+const globalProcessedNotifIds = new Set();
 
 export const useNotifications = () => {
   const { user } = useAuth();
@@ -17,36 +21,34 @@ export const useNotifications = () => {
     return 'unsupported';
   });
 
-  const soundCooldownRef = useRef(0);
+  // Play audio chime for new notifications mapped to specific event types
+  const playNotificationSound = useCallback((notif = {}) => {
+    const userSoundPref = user?.preferences?.notifications?.soundAlerts !== false;
+    if (!userSoundPref) return;
 
-  // Play audio chime for new notifications if sound is enabled
-  const playNotificationSound = useCallback(() => {
-    const soundEnabled = user?.preferences?.notifications?.soundAlerts !== false;
-    if (!soundEnabled) return;
+    const notifId = String(notif?._id || notif?.id || `${notif?.type}_${notif?.title || ''}`);
+    const type = String(notif?.type || '').toLowerCase();
 
-    const now = Date.now();
-    if (now - soundCooldownRef.current < 2000) return; // rate limit 2s
-    soundCooldownRef.current = now;
+    // Live in-meeting participant joins/leaves are room-level events handled exclusively in-room by useWebRTC; never play general notification chime!
+    if (type === 'participant_joined' || type === 'participant_left' || type.includes('participant')) {
+      return;
+    }
 
-    try {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5
-      osc.frequency.exponentialRampToValueAtTime(880, audioCtx.currentTime + 0.12); // A5
-
-      gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
-
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.35);
-    } catch (e) {
-      // Audio context might be restricted before user gesture
+    // Map each notification type directly to its matching sound
+    if (
+      type === 'meeting_invitation' ||
+      type === 'invitation_received' ||
+      (type.includes('invitation') && !type.includes('accepted') && !type.includes('declined'))
+    ) {
+      soundService.playInvitationSound(notifId);
+    } else if (type.includes('task') || type.includes('goal')) {
+      soundService.playTaskReminderSound(notifId);
+    } else if (type.includes('reminder') || type.includes('starting_soon')) {
+      soundService.playMeetingReminderSound(notifId);
+    } else if (type.includes('ended') || type.includes('cancelled')) {
+      soundService.playMeetingEndedSound(notifId);
+    } else {
+      soundService.playNotificationSound(notifId);
     }
   }, [user]);
 
@@ -62,12 +64,27 @@ export const useNotifications = () => {
       setError(null);
       const data = await notificationService.getNotifications();
       if (data) {
-        setNotifications(data.notifications || []);
-        setUnreadCount(
-          typeof data.unreadCount === 'number'
-            ? data.unreadCount
-            : data.notifications?.filter((n) => !n.read).length || 0
+        // Exclude participant join/left from persistent notifications
+        const rawList = data.notifications || [];
+        const filtered = rawList.filter(
+          (n) => n.type !== 'participant_joined' && n.type !== 'participant_left' && !String(n.type || '').includes('participant')
         );
+
+        // Deduplicate invitations by meetingId so a single invitation never appears twice
+        const seenInvites = new Set();
+        const deduplicated = [];
+        for (const notif of filtered) {
+          const isInvite = notif.type === 'meeting_invitation' || notif.type === 'invitation_received';
+          if (isInvite && notif.meetingId) {
+            const key = `invite_${notif.meetingId}`;
+            if (seenInvites.has(key)) continue;
+            seenInvites.add(key);
+          }
+          deduplicated.push(notif);
+        }
+
+        setNotifications(deduplicated);
+        setUnreadCount(deduplicated.filter((n) => !n.read).length);
       }
     } catch (err) {
       const errMsg = typeof err === 'string' ? err : err?.message || 'Failed to load notifications';
@@ -94,15 +111,44 @@ export const useNotifications = () => {
 
     const handleNewNotif = (notif) => {
       if (!notif) return;
-      const notifId = notif._id || notif.id;
+      // Never display participant joined/left in persistent notifications feed
+      if (
+        notif.type === 'participant_joined' ||
+        notif.type === 'participant_left' ||
+        String(notif.type || '').includes('participant')
+      ) {
+        return;
+      }
 
-      setNotifications((prev) => [
-        notif,
-        ...prev.filter((n) => (n._id || n.id) !== notifId),
-      ]);
+      const notifId = String(notif._id || notif.id || `${notif.type}_${notif.title || ''}_${notif.createdAt || ''}`);
+      if (notifId && globalProcessedNotifIds.has(notifId)) {
+        return; // Prevent duplicate processing and duplicate sound alerts across all components
+      }
+      if (notifId) {
+        globalProcessedNotifIds.add(notifId);
+        if (globalProcessedNotifIds.size > 250) {
+          const first = globalProcessedNotifIds.values().next().value;
+          globalProcessedNotifIds.delete(first);
+        }
+      }
+
+      const isInvite = notif.type === 'meeting_invitation' || notif.type === 'invitation_received';
+
+      setNotifications((prev) => {
+        // If an invitation for this meeting is already in the list, replace it without duplicating
+        const filteredPrev = prev.filter((n) => {
+          if ((n._id || n.id) === (notif._id || notif.id)) return false;
+          if (isInvite && notif.meetingId && (n.type === 'meeting_invitation' || n.type === 'invitation_received') && n.meetingId === notif.meetingId) {
+            return false;
+          }
+          return true;
+        });
+        return [notif, ...filteredPrev];
+      });
+
       setUnreadCount((prev) => prev + 1);
 
-      playNotificationSound();
+      playNotificationSound(notif);
 
       // Show browser push notification if permitted and tab is not active or user enabled push
       if (
