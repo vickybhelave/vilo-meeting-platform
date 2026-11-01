@@ -6,8 +6,73 @@ let mainWindow = null;
 let tray = null;
 
 const isDev = !app.isPackaged || process.env.NODE_ENV === 'development';
-const VILO_DEFAULT_URL = process.env.VILO_SERVER_URL || 'http://localhost:5000';
 const ICON_PATH = path.join(__dirname, 'icon.ico');
+
+/**
+ * Resolve Server URL hierarchically:
+ * 1. Environment Variable VILO_SERVER_URL
+ * 2. User-configured custom endpoint in %APPDATA%/Vilo/vilo-config.json
+ * 3. Default active platform server (http://localhost:5000)
+ */
+function getAppServerUrl() {
+  if (process.env.VILO_SERVER_URL && process.env.VILO_SERVER_URL.trim()) {
+    return process.env.VILO_SERVER_URL.trim().replace(/\/+$/, '');
+  }
+
+  try {
+    const configPath = path.join(app.getPath('userData'), 'vilo-config.json');
+    if (fs.existsSync(configPath)) {
+      const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (data.serverUrl && data.serverUrl.trim()) {
+        return data.serverUrl.trim().replace(/\/+$/, '');
+      }
+    }
+  } catch (e) {
+    console.warn('[Vilo Electron] Config parse notice:', e.message);
+  }
+
+  return 'http://localhost:5000';
+}
+
+function saveAppServerUrl(newUrl) {
+  try {
+    const userData = app.getPath('userData');
+    if (!fs.existsSync(userData)) fs.mkdirSync(userData, { recursive: true });
+    const configPath = path.join(userData, 'vilo-config.json');
+    fs.writeFileSync(configPath, JSON.stringify({ serverUrl: newUrl.trim() }, null, 2), 'utf8');
+    return true;
+  } catch (e) {
+    console.error('[Vilo Electron] Failed to save server URL:', e.message);
+    return false;
+  }
+}
+
+let VILO_ACTIVE_URL = getAppServerUrl();
+
+/**
+ * Validate that an origin is trusted before granting sensitive media/camera/mic permissions
+ */
+function isTrustedOrigin(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+
+    // 1. Local development origins
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
+
+    // 2. Bundled local application files
+    if (parsed.protocol === 'file:') return true;
+
+    // 3. Configured Vilo server origin
+    if (VILO_ACTIVE_URL) {
+      const activeParsed = new URL(VILO_ACTIVE_URL);
+      if (parsed.origin === activeParsed.origin) return true;
+    }
+  } catch (e) {
+    return false;
+  }
+  return false;
+}
 
 // Ensure single instance of Vilo
 const gotTheLock = app.requestSingleInstanceLock();
@@ -26,14 +91,18 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(async () => {
-    // Configure default session permissions before creating window
+    // 1. Set clean User-Agent without "Electron/" so Google OAuth allows sign-in
+    configureUserAgent();
+
+    // 2. Configure strict session permissions (only trusted origins)
     configureSessionPermissions();
 
+    // 3. Create standalone window & tray
     createWindow();
     createTray();
     setupApplicationMenu();
 
-    // Check cold-start deep link arguments
+    // 4. Check cold-start deep link arguments
     handleDeepLink(process.argv);
 
     app.on('activate', () => {
@@ -43,7 +112,21 @@ if (!gotTheLock) {
 }
 
 /**
- * Configure Media, Audio, Video, Screen Capture & Notification permissions
+ * Remove "Electron/X.X.X" token from User-Agent so Google OAuth doesn't reject with 403 disallowed_useragent
+ */
+function configureUserAgent() {
+  try {
+    const defaultUa = session.defaultSession.getUserAgent();
+    const cleanUa = defaultUa.replace(/Electron\/\S+\s?/, '');
+    session.defaultSession.setUserAgent(cleanUa);
+  } catch (e) {
+    console.warn('[Vilo Electron] User agent configuration notice:', e.message);
+  }
+}
+
+/**
+ * Configure Media, Audio, Video, Screen Capture & Notification permissions.
+ * STRICT SECURITY: Rejects any requesting origin that is not a trusted Vilo origin.
  */
 function configureSessionPermissions() {
   const allowedPermissions = [
@@ -56,13 +139,24 @@ function configureSessionPermissions() {
   ];
 
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const requestingUrl = webContents.getURL();
+
+    // SECURITY CHECK: Strictly deny untrusted external domains
+    if (!isTrustedOrigin(requestingUrl)) {
+      console.warn(`[Vilo Security] Denied permission '${permission}' to untrusted origin: ${requestingUrl}`);
+      return callback(false);
+    }
+
     if (allowedPermissions.includes(permission)) {
       return callback(true);
     }
     callback(false);
   });
 
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (!isTrustedOrigin(requestingOrigin || webContents.getURL())) {
+      return false;
+    }
     return allowedPermissions.includes(permission);
   });
 
@@ -111,16 +205,46 @@ function createWindow() {
     show: false,
   });
 
-  // Open external links (docs, OAuth, etc.) in the user's default browser
+  // Window Open Handler:
+  // 1. Google OAuth / Firebase popups: Allow inside desktop app as clean auth popup
+  // 2. Internal app navigation: Allow in window
+  // 3. Other external URLs: Open in system default browser via shell.openExternal
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const isAuthPopup =
+      url.includes('firebaseapp.com/__/auth/handler') ||
+      url.includes('accounts.google.com') ||
+      url.includes('google.com/signin') ||
+      url.includes('apis.google.com');
+
+    if (isAuthPopup) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 640,
+          autoHideMenuBar: true,
+          title: 'Sign in with Google - Vilo',
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+          },
+        },
+      };
+    }
+
     if (url.startsWith('http:') || url.startsWith('https:')) {
-      // Keep internal meeting/app links in the app window
-      if (url.includes('localhost:') || url.includes('/meet/') || url.includes('/dashboard')) {
+      if (isTrustedOrigin(url)) {
         return { action: 'allow' };
       }
       shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  // Handle navigation failures (e.g. backend down / internet disconnected)
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    console.warn(`[Vilo Electron] Navigation failed: ${errorCode} (${errorDescription}) for ${validatedURL}`);
+    renderConnectionFallback(validatedURL || VILO_ACTIVE_URL, errorDescription);
   });
 
   // Load Vilo web app or local static dist with auto-retry
@@ -142,7 +266,7 @@ function createWindow() {
 async function loadViloApp() {
   if (!mainWindow) return;
 
-  const targetUrl = VILO_DEFAULT_URL;
+  const targetUrl = VILO_ACTIVE_URL;
 
   try {
     await mainWindow.loadURL(targetUrl);
@@ -163,23 +287,22 @@ async function loadViloApp() {
     if (localIndex) {
       mainWindow.loadFile(localIndex);
     } else {
-      // Render sleek dark-theme connection helper page
-      renderConnectionFallback(targetUrl);
+      renderConnectionFallback(targetUrl, err.message);
     }
   }
 }
 
 /**
- * Render sleek dark-theme connection screen if backend server is starting up
+ * Render sleek dark-theme connection screen if backend server is unreachable or offline
  */
-function renderConnectionFallback(targetUrl) {
+function renderConnectionFallback(targetUrl, errorDetail = '') {
   if (!mainWindow) return;
 
   const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>Vilo - Connecting to Server</title>
+  <title>Vilo - Connection Status</title>
   <style>
     body {
       margin: 0;
@@ -193,22 +316,20 @@ function renderConnectionFallback(targetUrl) {
       height: 100vh;
       text-align: center;
       user-select: none;
+      padding: 20px;
+      box-sizing: border-box;
     }
     .card {
       background: #111827;
       border: 1px solid #1f2937;
       padding: 40px;
       border-radius: 24px;
-      max-width: 480px;
-      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5);
-    }
-    .logo {
-      width: 64px;
-      height: 64px;
-      margin-bottom: 20px;
+      max-width: 520px;
+      width: 100%;
+      box-shadow: 0 25px 50px -12px rgba(0,0,0,0.6);
     }
     h2 { margin: 0 0 10px; font-size: 22px; font-weight: 800; }
-    p { color: #94a3b8; font-size: 13px; line-height: 1.6; margin: 0 0 24px; }
+    p { color: #94a3b8; font-size: 13px; line-height: 1.6; margin: 0 0 20px; }
     .badge {
       display: inline-block;
       padding: 4px 12px;
@@ -219,11 +340,43 @@ function renderConnectionFallback(targetUrl) {
       font-weight: 700;
       margin-bottom: 16px;
     }
+    .input-group {
+      margin-bottom: 18px;
+      text-align: left;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: #94a3b8;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus {
+      border-color: #6366f1;
+    }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+    }
     button {
       background: #4f46e5;
       color: white;
       border: none;
-      padding: 12px 28px;
+      padding: 11px 22px;
       border-radius: 12px;
       font-size: 13px;
       font-weight: 700;
@@ -231,17 +384,47 @@ function renderConnectionFallback(targetUrl) {
       transition: background 0.2s;
     }
     button:hover { background: #4338ca; }
+    button.secondary {
+      background: #1e293b;
+      color: #cbd5e1;
+    }
+    button.secondary:hover { background: #334155; }
+    .error-tag {
+      font-size: 11px;
+      color: #f87171;
+      font-family: monospace;
+      margin-top: 10px;
+    }
   </style>
 </head>
 <body>
   <div class="card">
     <div class="badge">Vilo Desktop Client v1.2.0</div>
-    <h2>Connecting to Vilo Platform</h2>
-    <p>Waiting for connection to the Vilo server at <strong>${targetUrl}</strong>. Please ensure the Vilo server is running.</p>
-    <button onclick="location.href='${targetUrl}'">Retry Connection</button>
+    <h2>Vilo Server Connection</h2>
+    <p>Unable to connect to the platform server. Ensure your internet connection is active and the backend server is reachable.</p>
+    
+    <div class="input-group">
+      <label>Platform Server Endpoint</label>
+      <input type="text" id="serverUrlInput" value="${targetUrl}" placeholder="e.g. https://vilo-meeting.example.com or http://localhost:5000" />
+    </div>
+
+    <div class="btn-row">
+      <button onclick="handleSaveAndConnect()">Connect Now</button>
+      <button class="secondary" onclick="location.reload()">Retry</button>
+    </div>
+
+    ${errorDetail ? `<div class="error-tag">${errorDetail}</div>` : ''}
   </div>
+
   <script>
-    setTimeout(() => { location.href = '${targetUrl}'; }, 3000);
+    function handleSaveAndConnect() {
+      const val = document.getElementById('serverUrlInput').value.trim();
+      if (!val) return;
+      if (window.viloDesktop && window.viloDesktop.setServerUrl) {
+        window.viloDesktop.setServerUrl(val);
+      }
+      location.href = val;
+    }
   </script>
 </body>
 </html>`;
@@ -261,7 +444,7 @@ function handleDeepLink(argv) {
       const url = new URL(deepLink);
       const meetingId = url.pathname.replace(/^\/+/, '').split('/')[0] || url.host;
       if (meetingId) {
-        mainWindow.loadURL(`${VILO_DEFAULT_URL}/meet/${meetingId}`);
+        mainWindow.loadURL(`${VILO_ACTIVE_URL}/meet/${meetingId}`);
       }
     } catch (e) {
       console.warn('[Vilo Electron] Deep link parse notice:', e.message);
@@ -303,7 +486,7 @@ function createTray() {
         click: () => {
           if (mainWindow) {
             mainWindow.show();
-            mainWindow.loadURL(`${VILO_DEFAULT_URL}/dashboard`);
+            mainWindow.loadURL(`${VILO_ACTIVE_URL}/dashboard`);
           }
         },
       },
@@ -349,7 +532,7 @@ function setupApplicationMenu() {
         {
           label: 'Dashboard',
           accelerator: 'CommandOrControl+D',
-          click: () => mainWindow && mainWindow.loadURL(`${VILO_DEFAULT_URL}/dashboard`),
+          click: () => mainWindow && mainWindow.loadURL(`${VILO_ACTIVE_URL}/dashboard`),
         },
         {
           label: 'Reload Page',
@@ -385,6 +568,16 @@ function setupApplicationMenu() {
 // IPC Handlers for desktop bridge
 ipcMain.handle('vilo:get-version', () => '1.2.0');
 ipcMain.handle('vilo:get-platform', () => process.platform);
+ipcMain.handle('vilo:get-server-url', () => VILO_ACTIVE_URL);
+ipcMain.handle('vilo:set-server-url', (event, newUrl) => {
+  if (typeof newUrl === 'string' && newUrl.trim()) {
+    VILO_ACTIVE_URL = newUrl.trim().replace(/\/+$/, '');
+    saveAppServerUrl(VILO_ACTIVE_URL);
+    if (mainWindow) mainWindow.loadURL(VILO_ACTIVE_URL);
+    return true;
+  }
+  return false;
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

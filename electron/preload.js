@@ -8,4 +8,6 @@ contextBridge.exposeInMainWorld('viloDesktop', {
   on: (channel, func) => ipcRenderer.on(channel, (event, ...args) => func(...args)),
   getVersion: () => ipcRenderer.invoke('vilo:get-version'),
   getPlatform: () => ipcRenderer.invoke('vilo:get-platform'),
+  getServerUrl: () => ipcRenderer.invoke('vilo:get-server-url'),
+  setServerUrl: (url) => ipcRenderer.invoke('vilo:set-server-url', url),
 });
