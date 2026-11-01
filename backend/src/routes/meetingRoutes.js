@@ -19,6 +19,9 @@ import {
   saveMeetingTranscripts,
   getMeetingTranscripts,
   generateMeetingAiSummary,
+  getMeetingSummary,
+  updateActionItemStatus,
+  shareMeetingSummary,
   endMeetingSession,
   reopenMeeting,
   getParticipantSessionStatus,
@@ -75,6 +78,10 @@ router.get('/:id/recordings', getMeetingRecordings);
 router.post('/:id/transcripts', saveMeetingTranscripts);
 router.get('/:id/transcripts', getMeetingTranscripts);
 router.post('/:id/ai-summary', generateMeetingAiSummary);
+router.post('/:id/generate-summary', generateMeetingAiSummary);
+router.get('/:id/summary', getMeetingSummary);
+router.patch('/:id/action-items/:itemId', updateActionItemStatus);
+router.post('/:id/share-summary', shareMeetingSummary);
 router.post('/:id/end', endMeetingSession);
 router.post('/:id/reopen', reopenMeeting);
 

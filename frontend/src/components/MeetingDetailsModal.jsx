@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   X,
   Copy,
@@ -17,6 +18,7 @@ import {
   ExternalLink,
   Mail,
   Send,
+  Sparkles,
 } from 'lucide-react';
 import { formatDate, formatTime } from '../utils/dateFormatter.js';
 import { meetingService } from '../services/meetingService.js';
@@ -31,6 +33,7 @@ export const MeetingDetailsModal = ({
   onEdit,
   onCancel,
 }) => {
+  const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
 
   if (!isOpen || !meeting) return null;
@@ -354,6 +357,20 @@ export const MeetingDetailsModal = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {(isCompleted || meeting.aiSummary?.isGenerated || meeting.aiSummary?.summary) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate(`/meetings/${meeting.meetingId || meeting._id}/summary`);
+                }}
+                className="px-4 py-2.5 text-xs font-bold rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white shadow-md shadow-purple-600/20 transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>AI Summary</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onClose}
@@ -362,7 +379,7 @@ export const MeetingDetailsModal = ({
               Close
             </button>
 
-            {!isCancelled && (
+            {!isCancelled && !isCompleted && (
               <button
                 type="button"
                 onClick={() => {

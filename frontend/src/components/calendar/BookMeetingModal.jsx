@@ -156,13 +156,17 @@ export const BookMeetingModal = ({
   };
 
   const formatSlotTime = (slot) => {
-    if (slot?.time) return slot.time;
-    if (!slot?.start) return '';
+    if (slot?.time && !slot.time.includes('T') && !slot.time.includes('Z') && !slot.time.includes('-')) return slot.time;
+    const raw = slot?.start || slot?.time;
+    if (!raw) return '';
     try {
-      const d = new Date(slot.start);
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      const d = new Date(raw);
+      if (!isNaN(d.getTime())) {
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      }
+      return String(raw);
     } catch {
-      return String(slot.start);
+      return String(raw);
     }
   };
 

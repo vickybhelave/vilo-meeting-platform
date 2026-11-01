@@ -1826,3 +1826,147 @@ Vilo Team`;
     return { success: false, email, error: deliveryResult.error };
   }
 };
+
+/**
+ * Send AI Meeting Summary Email to Participants
+ */
+export const sendMeetingSummaryEmail = async (meeting, recipients, host, aiSummary, note = '', options = {}) => {
+  const results = {
+    total: 0,
+    sent: 0,
+    failed: 0,
+    details: [],
+  };
+
+  if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
+    return results;
+  }
+
+  const appBaseUrl = (options.baseUrl || process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+  const summaryUrl = `${appBaseUrl}/meetings/${meeting.meetingId || meeting._id}/summary`;
+
+  const cleanTitle = meeting.title || 'Team Meeting';
+  const senderName = host?.name || meeting.host?.name || 'Meeting Host';
+  const fromAddress = getFromAddress(senderName);
+
+  const overview = aiSummary?.overview || aiSummary?.summary || 'Meeting completed successfully.';
+  const keyPoints = aiSummary?.keyPoints || [];
+  const decisions = aiSummary?.decisions || [];
+  const actionItems = aiSummary?.actionItems || [];
+
+  const subject = `AI Meeting Summary: ${cleanTitle}`;
+
+  const actionItemsHtml = actionItems.length > 0
+    ? `<div style="margin: 20px 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px;">
+        <h4 style="margin: 0 0 12px; color: #1e293b; font-size: 14px; font-weight: 700;">Action Items & Tasks</h4>
+        <ul style="margin: 0; padding-left: 18px; color: #334155; font-size: 13px; line-height: 1.6;">
+          ${actionItems.map(a => `<li><strong>${a.title}</strong> &mdash; Assigned: <em>${a.assignee || 'Unassigned'}</em> (Deadline: ${a.deadline || 'Not specified'})</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const decisionsHtml = decisions.length > 0
+    ? `<div style="margin: 20px 0; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 12px; padding: 16px;">
+        <h4 style="margin: 0 0 12px; color: #166534; font-size: 14px; font-weight: 700;">Key Decisions</h4>
+        <ul style="margin: 0; padding-left: 18px; color: #15803d; font-size: 13px; line-height: 1.6;">
+          ${decisions.map(d => `<li>${d}</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const keyPointsHtml = keyPoints.length > 0
+    ? `<div style="margin: 20px 0;">
+        <h4 style="margin: 0 0 12px; color: #1e293b; font-size: 14px; font-weight: 700;">Key Discussion Points</h4>
+        <ul style="margin: 0; padding-left: 18px; color: #475569; font-size: 13px; line-height: 1.6;">
+          ${keyPoints.map(kp => `<li>${kp}</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const noteHtml = note ? `<div style="padding: 12px 16px; background: #faf5ff; border-left: 4px solid #8b5cf6; border-radius: 6px; margin: 16px 0; font-size: 13px; color: #581c87;"><strong>Host Note:</strong> ${note}</div>` : '';
+
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html>
+    <head><meta charset="utf-8"></head>
+    <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; padding: 24px; margin: 0;">
+      <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.06); border: 1px solid #e2e8f0;">
+        <div style="background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%); padding: 32px 24px; text-align: center; color: white;">
+          <h1 style="margin: 0 0 8px; font-size: 22px; font-weight: 800;">VILO AI Meeting Summary</h1>
+          <p style="margin: 0; opacity: 0.9; font-size: 14px;">${cleanTitle}</p>
+        </div>
+        <div style="padding: 28px 24px;">
+          ${noteHtml}
+          <div style="margin-bottom: 20px;">
+            <h3 style="margin: 0 0 8px; color: #0f172a; font-size: 16px;">Executive Overview</h3>
+            <p style="margin: 0; color: #334155; font-size: 14px; line-height: 1.6;">${overview}</p>
+          </div>
+          ${decisionsHtml}
+          ${actionItemsHtml}
+          ${keyPointsHtml}
+          <div style="text-align: center; margin-top: 32px; padding-top: 24px; border-top: 1px solid #e2e8f0;">
+            <a href="${summaryUrl}" style="display: inline-block; background: #4f46e5; color: #ffffff; padding: 12px 28px; border-radius: 10px; text-decoration: none; font-weight: 600; font-size: 14px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);">
+              Open Full Summary & Transcript &rarr;
+            </a>
+          </div>
+        </div>
+        <div style="background: #f8fafc; padding: 16px 24px; text-align: center; color: #64748b; font-size: 12px; border-top: 1px solid #f1f5f9;">
+          Powered by Vilo Real-Time Meeting Platform &bull; AI Summarization System
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+
+  const seenEmails = new Set();
+  const sanitized = recipients
+    .map(r => (typeof r === 'string' ? r : r.email)?.trim().toLowerCase())
+    .filter(e => e && !seenEmails.has(e) && seenEmails.add(e));
+
+  results.total = sanitized.length;
+
+  for (const email of sanitized) {
+    try {
+      const resend = getResendClient();
+      const transporter = await getTransporter();
+
+      let deliveryResult;
+      if (resend) {
+        deliveryResult = await sendEmailWithRetry({
+          sendFn: () => resend.emails.send({
+            from: fromAddress,
+            to: email,
+            subject,
+            html: htmlContent,
+          }),
+          context: `summary email to ${email}`,
+        });
+      } else if (transporter) {
+        deliveryResult = await sendEmailWithRetry({
+          sendFn: () => transporter.sendMail({
+            from: fromAddress,
+            to: email,
+            subject,
+            html: htmlContent,
+          }),
+          context: `summary email to ${email}`,
+        });
+      } else {
+        deliveryResult = { success: true, result: { id: 'dev_' + Date.now() } };
+      }
+
+      if (deliveryResult.success) {
+        results.sent++;
+        results.details.push({ email, status: 'sent' });
+      } else {
+        results.failed++;
+        results.details.push({ email, status: 'failed', error: deliveryResult.error?.message });
+      }
+    } catch (err) {
+      results.failed++;
+      results.details.push({ email, status: 'failed', error: err.message });
+    }
+  }
+
+  return results;
+};

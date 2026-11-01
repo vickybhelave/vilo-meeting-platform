@@ -89,9 +89,25 @@ export const meetingService = {
     return res.data?.transcripts || [];
   },
 
-  async generateAiSummary(meetingId, transcriptText = '') {
-    const res = await api.post(`/meetings/${meetingId}/ai-summary`, { transcriptText });
-    return res;
+  async generateAiSummary(meetingId, data = {}) {
+    const payload = typeof data === 'string' ? { transcriptText: data } : data;
+    const res = await api.post(`/meetings/${meetingId}/ai-summary`, payload);
+    return res.data;
+  },
+
+  async getMeetingSummary(meetingId) {
+    const res = await api.get(`/meetings/${meetingId}/summary`);
+    return res.data;
+  },
+
+  async updateActionItemStatus(meetingId, itemId, status) {
+    const res = await api.patch(`/meetings/${meetingId}/action-items/${itemId}`, { status });
+    return res.data;
+  },
+
+  async shareMeetingSummary(meetingId, { recipients = [], note = '' } = {}) {
+    const res = await api.post(`/meetings/${meetingId}/share-summary`, { recipients, note });
+    return res.data;
   },
 
   async validateJoin(idOrCode, passcode = '') {

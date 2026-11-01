@@ -16,6 +16,7 @@ import MeetingRoomPage from '../pages/MeetingRoomPage.jsx';
 import CalendarPage from '../pages/CalendarPage.jsx';
 import AnalyticsPage from '../pages/AnalyticsPage.jsx';
 import AdminPage from '../pages/AdminPage.jsx';
+import MeetingSummaryPage from '../pages/MeetingSummaryPage.jsx';
 import SuperAdminRoute from './SuperAdminRoute.jsx';
 import NotFoundPage from '../pages/NotFoundPage.jsx';
 import { useAuth } from '../hooks/useAuth.js';
@@ -85,6 +86,8 @@ export const AppRoutes = () => {
         <Route path="meetings/schedule" element={<ScheduleMeetingPage />} />
         <Route path="schedule" element={<ScheduleMeetingPage />} />
         <Route path="invitations" element={<InvitationsPage />} />
+        <Route path="meetings/:id/summary" element={<MeetingSummaryPage />} />
+        <Route path="meeting-summary/:id" element={<MeetingSummaryPage />} />
         <Route path="analytics" element={<AnalyticsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route

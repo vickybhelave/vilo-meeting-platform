@@ -481,7 +481,7 @@ export const MeetingHistoryPage = () => {
                     {hasAiSummary && (
                       <button
                         type="button"
-                        onClick={() => setSelectedMeetingSummary(item)}
+                        onClick={() => navigate(`/meetings/${item.meetingId || item._id}/summary`)}
                         className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 hover:bg-violet-100 dark:hover:bg-violet-900/40 transition cursor-pointer shadow-xs"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
@@ -644,7 +644,7 @@ export const MeetingHistoryPage = () => {
                     {hasAiSummary && (
                       <button
                         type="button"
-                        onClick={() => setSelectedMeetingSummary(item)}
+                        onClick={() => navigate(`/meetings/${item.meetingId || item._id}/summary`)}
                         className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 hover:bg-violet-100 transition cursor-pointer shadow-xs"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
@@ -922,7 +922,19 @@ export const MeetingHistoryPage = () => {
               )}
             </div>
 
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  const mId = selectedMeetingSummary.meetingId || selectedMeetingSummary._id;
+                  setSelectedMeetingSummary(null);
+                  navigate(`/meetings/${mId}/summary`);
+                }}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs transition cursor-pointer shadow-md shadow-purple-600/20"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Open Full Summary Dashboard &rarr;</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSelectedMeetingSummary(null)}

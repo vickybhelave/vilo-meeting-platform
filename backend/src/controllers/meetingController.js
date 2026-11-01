@@ -18,12 +18,12 @@ import {
   validateRecurrenceSchedule,
   checkAndDispatchMissedMeetingEmails,
 } from '../services/meetingService.js';
-import { sendMeetingInvitationsEmail, sendTestEmail } from '../services/emailService.js';
+import { sendMeetingInvitationsEmail, sendTestEmail, sendMeetingSummaryEmail } from '../services/emailService.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
-import { GoogleGenAI, Type } from '@google/genai';
+import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
 
 export const extractRequestBaseUrl = (req) => {
   if (!req) return (process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
@@ -622,187 +622,93 @@ export const getMeetingTranscripts = async (req, res, next) => {
 export const generateMeetingAiSummary = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { transcriptText } = req.body;
+    const { transcriptText, transcripts: inputTranscripts, durationMinutes } = req.body;
     const meeting = await getMeetingByIdOrCode(id);
 
     if (!meeting) {
       return errorResponse(res, 'Meeting not found', 404);
     }
 
-    // Determine transcripts to analyze
-    let combinedTranscript = '';
-    if (typeof transcriptText === 'string' && transcriptText.trim()) {
-      combinedTranscript = transcriptText.trim();
-    } else if (meeting.transcripts && meeting.transcripts.length > 0) {
-      combinedTranscript = meeting.transcripts
-        .map((t) => `${t.speaker}: ${t.text}`)
-        .join('\n');
+    // Consolidate transcripts
+    let activeTranscripts = [];
+
+    // 1. If explicit transcript objects array was sent
+    if (Array.isArray(inputTranscripts) && inputTranscripts.length > 0) {
+      activeTranscripts = inputTranscripts.map((t, idx) => ({
+        id: t.id || `tr_${Date.now()}_${idx}`,
+        speaker: t.speaker || 'Speaker',
+        speakerId: t.speakerId || '',
+        text: (t.text || '').trim(),
+        timestamp: t.timestamp ? new Date(t.timestamp) : new Date(),
+        offsetSeconds: typeof t.offsetSeconds === 'number' ? t.offsetSeconds : idx * 15,
+      })).filter((t) => t.text.length > 0);
     }
 
-    if (!combinedTranscript) {
+    // 2. If free text was sent
+    if (activeTranscripts.length === 0 && typeof transcriptText === 'string' && transcriptText.trim()) {
+      const lines = transcriptText.trim().split('\n').filter(Boolean);
+      activeTranscripts = lines.map((l, idx) => {
+        const colonIdx = l.indexOf(':');
+        let speaker = 'Participant';
+        let text = l.trim();
+        if (colonIdx !== -1) {
+          speaker = l.slice(0, colonIdx).replace(/^\[.*?\]\s*/, '').trim();
+          text = l.slice(colonIdx + 1).trim();
+        }
+        return {
+          id: `tr_${Date.now()}_${idx}`,
+          speaker,
+          speakerId: '',
+          text,
+          timestamp: new Date(),
+          offsetSeconds: idx * 20,
+        };
+      });
+    }
+
+    // 3. If existing meeting transcripts exist
+    if (activeTranscripts.length === 0 && Array.isArray(meeting.transcripts) && meeting.transcripts.length > 0) {
+      activeTranscripts = meeting.transcripts.map((t, idx) => ({
+        id: t.id || `tr_${idx}`,
+        speaker: t.speaker || 'Participant',
+        speakerId: t.speakerId || '',
+        text: t.text || '',
+        timestamp: t.timestamp || new Date(),
+        offsetSeconds: typeof t.offsetSeconds === 'number' ? t.offsetSeconds : idx * 15,
+      }));
+    }
+
+    if (activeTranscripts.length === 0) {
       return res.status(200).json({
         success: false,
         configured: true,
-        message:
-          'No actual transcript exists for this meeting. Speech-to-text transcription must be recorded during the meeting before generating an AI summary.',
+        message: 'No actual transcript exists for this meeting. Speech-to-text transcription must be recorded during the meeting before generating an AI summary.',
       });
     }
 
-    // Helper: Smart Heuristic Transcript Analyzer (Provides structured NLP insights if Gemini API key is absent or offline)
-    const generateSmartTranscriptAnalysis = (title, transcript) => {
-      const lines = transcript.split('\n').filter((l) => l.trim().length > 0);
-      const statements = lines.map((l) => {
-        const colonIdx = l.indexOf(':');
-        if (colonIdx !== -1) {
-          return {
-            speaker: l.slice(0, colonIdx).trim(),
-            text: l.slice(colonIdx + 1).trim(),
-          };
-        }
-        return { speaker: 'Participant', text: l.trim() };
-      });
-
-      const keyPoints = [];
-      const questions = [];
-      const actionItems = [];
-      const decisions = [];
-
-      statements.forEach((s) => {
-        const text = s.text;
-        const lower = text.toLowerCase();
-
-        if (text.length > 3 && keyPoints.length < 8) {
-          keyPoints.push(`${s.speaker}: "${text}"`);
-        }
-
-        if (text.includes('?') || /^(what|how|why|when|where|who|is|are|can|could|should|will|do|does)\b/i.test(text)) {
-          if (questions.length < 6) {
-            questions.push(`${s.speaker} inquired: "${text}"`);
-          }
-        }
-
-        if (/\b(will|need to|must|task|action|follow up|check|review|send|complete|fix|implement|ensure|update)\b/i.test(lower)) {
-          if (actionItems.length < 6) {
-            actionItems.push(`${s.speaker}: ${text}`);
-          }
-        }
-
-        if (/\b(agree|agreed|decided|approved|confirmed|finalized|done|ok|okay|yes|sure|fine)\b/i.test(lower)) {
-          if (decisions.length < 6) {
-            decisions.push(`${s.speaker} confirmed: "${text}"`);
-          }
-        }
-      });
-
-      if (keyPoints.length === 0) {
-        statements.forEach((s) => keyPoints.push(`${s.speaker}: "${s.text}"`));
-      }
-      if (decisions.length === 0 && statements.length > 0) {
-        decisions.push('Participants established alignment and direct consensus on the discussed agenda.');
-      }
-      if (actionItems.length === 0 && statements.length > 0) {
-        actionItems.push('Review conversation transcript and execute action items as noted during the live session.');
-      }
-      if (questions.length === 0) {
-        questions.push('No outstanding open questions were flagged in this transcript segment.');
-      }
-
-      const speakers = Array.from(new Set(statements.map((s) => s.speaker)));
-      const summaryParagraph = `During the live meeting session "${title}", ${speakers.join(', ')} actively engaged with ${statements.length} recorded dialogue turns captured via real-time speech-to-text. The discussion covered key topics, aligned on next steps, and finalized core priorities.`;
-
-      return {
-        summary: summaryParagraph,
-        keyPoints,
-        decisions,
-        actionItems,
-        questions,
-      };
-    };
-
-    let aiResult = null;
-    const apiKey = process.env.GEMINI_API_KEY;
-
-    // 1. Attempt Gemini analysis if API key is present
-    if (apiKey && apiKey.trim().length > 10) {
-      try {
-        const ai = new GoogleGenAI({
-          apiKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
-        });
-
-        const prompt = `You are an AI meeting assistant. Analyze the following actual meeting transcript for the meeting "${meeting.title}".
-Generate a structured response with:
-1. Meeting summary (2-3 concise paragraphs)
-2. Key points (bullet points)
-3. Decisions (concrete decisions agreed upon)
-4. Action items (tasks with assignees or owners where mentioned)
-5. Questions (questions raised or outstanding follow-ups)
-
-Transcript:
-${combinedTranscript}`;
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
-          contents: prompt,
-          config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING, description: 'Summary of the meeting' },
-                keyPoints: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Key points discussed',
-                },
-                decisions: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Decisions made during the meeting',
-                },
-                actionItems: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Action items and assigned tasks',
-                },
-                questions: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Questions raised or remaining open questions',
-                },
-              },
-              required: ['summary', 'keyPoints', 'decisions', 'actionItems', 'questions'],
-            },
-          },
-        });
-
-        if (response && response.text) {
-          aiResult = JSON.parse(response.text);
-        }
-      } catch (geminiErr) {
-        console.warn('[Gemini AI Warning] Falling back to smart transcript analyzer:', geminiErr.message);
-      }
+    // Calculate duration
+    let meetingDuration = Number(durationMinutes) || Number(meeting.durationMinutes) || 30;
+    if (meeting.startTime && meeting.endTime) {
+      const diffMs = new Date(meeting.endTime).getTime() - new Date(meeting.startTime).getTime();
+      if (diffMs > 0) meetingDuration = Math.round(diffMs / 60000);
     }
 
-    // 2. Fallback to smart structured transcript analysis if Gemini is unconfigured or failed
-    if (!aiResult || !aiResult.summary) {
-      aiResult = generateSmartTranscriptAnalysis(meeting.title || 'Meeting', combinedTranscript);
-    }
+    // Generate AI Summary using our service
+    const aiSummaryData = await generateMeetingAiSummaryService({
+      title: meeting.title || 'Team Meeting',
+      transcripts: activeTranscripts,
+      participants: meeting.participants || [],
+      durationMinutes: meetingDuration,
+    });
 
-    const aiSummaryData = {
-      ...aiResult,
-      generatedAt: new Date(),
-    };
-
-    // Save to meeting record
+    // Save transcripts and AI Summary to meeting record
     const { connected } = getDbStatus();
     if (connected) {
       await Meeting.findByIdAndUpdate(meeting._id, {
-        $set: { aiSummary: aiSummaryData },
+        $set: {
+          aiSummary: aiSummaryData,
+          transcripts: activeTranscripts,
+        },
       });
     } else {
       const memMeeting = inMemoryMeetings.find(
@@ -810,16 +716,174 @@ ${combinedTranscript}`;
       );
       if (memMeeting) {
         memMeeting.aiSummary = aiSummaryData;
+        memMeeting.transcripts = activeTranscripts;
       }
     }
 
     return successResponse(res, 'AI summary generated successfully', {
       aiSummary: aiSummaryData,
+      transcripts: activeTranscripts,
       configured: true,
     });
   } catch (error) {
     console.error('[AI Summary Error]:', error);
     return errorResponse(res, `Failed to generate AI summary: ${error.message}`, 500);
+  }
+};
+
+/**
+ * @desc    Get complete meeting details, AI summary, transcripts, and insights
+ * @route   GET /api/meetings/:id/summary
+ * @access  Private
+ */
+export const getMeetingSummary = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const meeting = await getMeetingByIdOrCode(id);
+
+    if (!meeting) {
+      return errorResponse(res, 'Meeting not found', 404);
+    }
+
+    // Verify user authorization (Host, participant, or user has meeting access)
+    const userUid = req.firebaseUid || req.user?.firebaseUid;
+    const userEmail = (req.user?.email || '').toLowerCase();
+    const isHost = meeting.hostId === userUid || meeting.host?.userId === userUid || meeting.host?.email?.toLowerCase() === userEmail;
+    const isParticipant = Array.isArray(meeting.participants) && meeting.participants.some(
+      (p) => p.userId === userUid || (p.email && p.email.toLowerCase() === userEmail)
+    );
+
+    // If meeting is completed or public, or user is host/participant, permit access
+    if (!isHost && !isParticipant && meeting.status !== 'completed' && meeting.privacy === 'private') {
+      return errorResponse(res, 'You are not authorized to view the summary for this meeting', 403);
+    }
+
+    return successResponse(res, 'Meeting summary retrieved successfully', {
+      meeting: {
+        id: meeting.meetingId || meeting._id,
+        _id: meeting._id,
+        meetingId: meeting.meetingId,
+        meetingCode: meeting.meetingCode,
+        title: meeting.title,
+        description: meeting.description,
+        scheduledDate: meeting.scheduledDate,
+        startTime: meeting.startTime,
+        endTime: meeting.endTime,
+        durationMinutes: meeting.durationMinutes,
+        status: meeting.status,
+        host: meeting.host,
+        participants: meeting.participants || [],
+      },
+      aiSummary: meeting.aiSummary || { isGenerated: false },
+      transcripts: meeting.transcripts || [],
+      recordings: meeting.recordings || [],
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Update action item completion status
+ * @route   PATCH /api/meetings/:id/action-items/:itemId
+ * @access  Private
+ */
+export const updateActionItemStatus = async (req, res, next) => {
+  try {
+    const { id, itemId } = req.params;
+    const { status } = req.body; // 'pending' | 'in_progress' | 'completed'
+
+    if (!['pending', 'in_progress', 'completed'].includes(status)) {
+      return errorResponse(res, 'Invalid status value. Must be pending, in_progress, or completed.', 400);
+    }
+
+    const meeting = await getMeetingByIdOrCode(id);
+    if (!meeting) {
+      return errorResponse(res, 'Meeting not found', 404);
+    }
+
+    let updatedItem = null;
+    const actionItems = meeting.aiSummary?.actionItems || [];
+
+    const itemIdx = actionItems.findIndex((a) => a.id === itemId || String(a._id) === itemId);
+    if (itemIdx === -1) {
+      return errorResponse(res, 'Action item not found', 404);
+    }
+
+    actionItems[itemIdx].status = status;
+    actionItems[itemIdx].completedAt = status === 'completed' ? new Date() : null;
+    updatedItem = actionItems[itemIdx];
+
+    const { connected } = getDbStatus();
+    if (connected) {
+      await Meeting.findByIdAndUpdate(meeting._id, {
+        $set: { 'aiSummary.actionItems': actionItems },
+      });
+    } else {
+      const memMeeting = inMemoryMeetings.find(
+        (m) => m.meetingId === meeting.meetingId || m._id === meeting._id
+      );
+      if (memMeeting && memMeeting.aiSummary) {
+        memMeeting.aiSummary.actionItems = actionItems;
+      }
+    }
+
+    return successResponse(res, 'Action item status updated successfully', {
+      actionItem: updatedItem,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Share meeting summary with participants via email
+ * @route   POST /api/meetings/:id/share-summary
+ * @access  Private
+ */
+export const shareMeetingSummary = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { recipients = [], note = '' } = req.body;
+
+    const meeting = await getMeetingByIdOrCode(id);
+    if (!meeting) {
+      return errorResponse(res, 'Meeting not found', 404);
+    }
+
+    if (!meeting.aiSummary || !meeting.aiSummary.isGenerated) {
+      return errorResponse(res, 'No AI summary generated for this meeting yet', 400);
+    }
+
+    // Default recipients to meeting participants if not explicitly provided
+    let targetRecipients = recipients;
+    if (!targetRecipients || targetRecipients.length === 0) {
+      targetRecipients = (meeting.participants || [])
+        .map((p) => p.email)
+        .filter(Boolean);
+    }
+
+    if (targetRecipients.length === 0) {
+      return errorResponse(res, 'No valid recipient email addresses found', 400);
+    }
+
+    const hostUser = req.user || meeting.host;
+    const baseUrl = extractRequestBaseUrl(req);
+
+    const emailResults = await sendMeetingSummaryEmail(
+      meeting,
+      targetRecipients,
+      hostUser,
+      meeting.aiSummary,
+      note,
+      { baseUrl }
+    );
+
+    return successResponse(res, 'Meeting summary shared successfully', {
+      results: emailResults,
+    });
+  } catch (error) {
+    next(error);
   }
 };
 

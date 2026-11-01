@@ -361,6 +361,8 @@ export const MeetingRoomPage = () => {
   const [aiSummaryData, setAiSummaryData] = useState(null);
   const aiSummaryRef = useRef(null);
   const hasAutoDownloadedPdfRef = useRef(false);
+  const [isEndingMeeting, setIsEndingMeeting] = useState(false);
+  const [endingStatusText, setEndingStatusText] = useState('');
 
   // Sync refs to avoid stale closures in event handlers
   const transcriptsRef = useRef(transcripts);
@@ -772,6 +774,9 @@ export const MeetingRoomPage = () => {
   };
 
   const handleEndMeetingForAll = async () => {
+    const targetMeetingId = meeting?.meetingId || meeting?.meetingCode || meetingId;
+    setIsEndingMeeting(true);
+    setEndingStatusText('Ending meeting session and finalizing speech transcription...');
     triggerAutoPdfDownload();
     if (isRecording) {
       stopRecording();
@@ -779,6 +784,17 @@ export const MeetingRoomPage = () => {
     if (isTranscribing) {
       stopTranscription();
     }
+
+    let currentTranscripts = [...(transcriptsRef.current || [])];
+    if (interimTextRef.current && interimTextRef.current.trim()) {
+      currentTranscripts.push({
+        id: `interim_${Date.now()}`,
+        speaker: displayName || 'Speaker',
+        text: interimTextRef.current.trim(),
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     try {
       if (meeting) {
         const allParticipants = Array.from(remoteParticipants.values()).map((p) => ({
@@ -793,18 +809,33 @@ export const MeetingRoomPage = () => {
           name: displayName || user?.name || 'Host',
           role: 'host',
         });
-        await meetingService.endMeeting(meeting.meetingId || meetingId, {
+        await meetingService.endMeeting(targetMeetingId, {
           participants: allParticipants,
         });
       }
     } catch (e) {
       console.warn('Meeting end record notice:', e);
     }
-    soundService.playMeetingEndedSound('ended_' + (meeting?.meetingId || meetingId), true);
+    soundService.playMeetingEndedSound('ended_' + targetMeetingId, true);
     endMeetingForAll();
+
+    // Trigger AI Summary Generation
+    setEndingStatusText('AI is generating executive summary, decisions & action items...');
+    try {
+      if (currentTranscripts.length > 0) {
+        await meetingService.generateAiSummary(targetMeetingId, {
+          transcripts: currentTranscripts,
+          durationMinutes: meeting?.durationMinutes || 30,
+        });
+      }
+    } catch (aiErr) {
+      console.warn('AI summary generation notice on end:', aiErr);
+    }
+
+    setEndingStatusText('Summary generated! Opening meeting intelligence dashboard...');
     setTimeout(() => {
-      navigate(user ? '/history' : '/login');
-    }, 1200);
+      navigate(user ? `/meetings/${targetMeetingId}/summary` : '/login');
+    }, 1000);
   };
 
   const handleCopyLink = () => {
@@ -919,6 +950,44 @@ export const MeetingRoomPage = () => {
     }
   }, [pinnedSocketId, remoteList]);
 
+  if (isEndingMeeting) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center animate-fadeIn relative overflow-hidden">
+        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-purple-600/10 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative mb-6">
+          <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center shadow-2xl shadow-purple-500/40 animate-pulse">
+            <Sparkles className="w-10 h-10 animate-spin" style={{ animationDuration: '4s' }} />
+          </div>
+          <div className="absolute -inset-2 rounded-3xl border border-purple-500/30 animate-ping pointer-events-none" />
+        </div>
+
+        <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight mb-2">
+          Generating AI Meeting Summary
+        </h2>
+        <p className="text-sm text-purple-300 max-w-md font-medium mb-6">
+          {endingStatusText || 'Extracting key topics, decisions, and action items...'}
+        </p>
+
+        <div className="w-64 h-1.5 bg-slate-800 rounded-full overflow-hidden mb-6">
+          <div className="h-full bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-500 animate-pulse w-full" />
+        </div>
+
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <span>Speech-to-Text processed with Gemini 3.8 Intelligence</span>
+        </div>
+
+        <button
+          onClick={() => navigate(user ? `/meetings/${meeting?.meetingId || meeting?.meetingCode || meetingId}/summary` : '/dashboard')}
+          className="mt-8 text-xs text-slate-400 hover:text-white underline cursor-pointer"
+        >
+          Skip to Summary Dashboard &rarr;
+        </button>
+      </div>
+    );
+  }
+
   if (loadingMeeting) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
@@ -956,7 +1025,18 @@ export const MeetingRoomPage = () => {
         <p className="text-xs text-slate-400 max-w-sm mb-6 leading-relaxed">
           {sessionExpiredMessage}
         </p>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            onClick={() => {
+              clearSessionExpiredMessage();
+              sessionStorage.removeItem(`meetflow_call_start_${meetingId}`);
+              navigate(`/meetings/${meeting?.meetingId || meeting?.meetingCode || meetingId}/summary`);
+            }}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold transition cursor-pointer shadow-lg shadow-purple-600/25"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>View AI Meeting Summary</span>
+          </button>
           <button
             onClick={() => {
               clearSessionExpiredMessage();
