@@ -243,9 +243,12 @@ export const MeetingRoomPage = () => {
     isMeetingRecorded,
     startMeetingRecordingBroadcast,
     stopMeetingRecordingBroadcast,
-    // Phase 6: Live captions stream
+    // Phase 6: Live captions stream & Multi-participant transcripts
     liveCaptions,
     sendLiveCaption,
+    roomTranscripts,
+    sendTranscript,
+    requestTranscriptHistory,
     // Phase 8: Breakout rooms
     breakoutRooms,
     activeBreakoutId,
@@ -282,7 +285,7 @@ export const MeetingRoomPage = () => {
     return names;
   }, [remoteParticipants, displayName, user?.name]);
 
-  // Speech-to-Text & Live Transcripts Hook (with Hinglish transliteration & mic mute sync)
+  // Speech-to-Text & Live Transcripts Hook (Multi-participant, verbatim capture)
   const {
     isTranscribing,
     isSupported: isTranscriptionSupported,
@@ -294,11 +297,14 @@ export const MeetingRoomPage = () => {
     stopTranscription,
     setLanguage: setTranscriptionLanguage,
     clearTranscripts,
+    addExternalTranscript,
   } = useMeetingTranscription(
     meeting?.meetingId || meeting?.meetingCode || meetingId,
     displayName,
     isAudioMuted,
-    participantNames
+    participantNames,
+    sendTranscript,
+    roomTranscripts
   );
 
   // Real-Time Live Speech Translation Hook (English to Hindi by default)
@@ -479,18 +485,29 @@ export const MeetingRoomPage = () => {
     stopMeetingRecordingBroadcast();
   };
 
-  // Handle live captions toggle & language change
-  const handleToggleCaptions = () => {
-    if (captionsEnabled) {
-      setCaptionsEnabled(false);
-      if (!liveTranslationEnabled) {
-        stopTranscription();
-      }
-    } else {
-      setCaptionsEnabled(true);
+  // Requirement 2: Automatic Live Transcription for every participant upon entering meeting
+  useEffect(() => {
+    if (inCall && canonicalMeetingId) {
       startTranscription(captionLanguage, (text, isFinal, lang) => {
         sendLiveCaption(text, lang, isFinal);
       });
+      if (typeof requestTranscriptHistory === 'function') {
+        requestTranscriptHistory();
+      }
+    }
+  }, [inCall, canonicalMeetingId]);
+
+  // Handle live captions toggle (subtitle overlay on/off)
+  const handleToggleCaptions = () => {
+    if (captionsEnabled) {
+      setCaptionsEnabled(false);
+    } else {
+      setCaptionsEnabled(true);
+      if (!isTranscribing) {
+        startTranscription(captionLanguage, (text, isFinal, lang) => {
+          sendLiveCaption(text, lang, isFinal);
+        });
+      }
     }
   };
 
@@ -1876,7 +1893,9 @@ export const MeetingRoomPage = () => {
           meetingId={meeting?.meetingId || meeting?.meetingCode || meeting?._id || meetingId}
           meetingTitle={meeting?.title || 'Meeting'}
           isTranscribing={isTranscribing}
+          isAudioMuted={isAudioMuted}
           isSupported={isTranscriptionSupported}
+          isHost={isHost}
           transcripts={transcripts}
           interimText={interimText}
           transcriptionError={transcriptionError}
@@ -1884,7 +1903,11 @@ export const MeetingRoomPage = () => {
           participants={Array.from(remoteParticipants.values()).map((p) => p.user?.name || 'Participant')}
           durationFormatted={meetingDurationFormatted}
           hostName={isHost ? displayName : (meeting?.hostName || 'Meeting Organizer')}
-          onStartTranscription={startTranscription}
+          onStartTranscription={() => {
+            startTranscription(captionLanguage, (text, isFinal, lang) => {
+              sendLiveCaption(text, lang, isFinal);
+            });
+          }}
           onStopTranscription={stopTranscription}
           onClearTranscripts={clearTranscripts}
           onAiSummaryUpdate={(summary) => {

@@ -961,6 +961,24 @@ export const endMeetingSession = async (req, res, next) => {
       }
     }
 
+    // Auto-generate AI Summary if transcripts exist and not yet generated
+    if (Array.isArray(meeting.transcripts) && meeting.transcripts.length > 0 && !meeting.aiSummary?.isGenerated) {
+      generateMeetingAiSummaryService({
+        title: meeting.title || 'Team Meeting',
+        transcripts: meeting.transcripts,
+        participants: finalParticipants,
+        durationMinutes,
+      }).then(async (summary) => {
+        if (connected && meeting._id) {
+          await Meeting.findByIdAndUpdate(meeting._id, { $set: { aiSummary: summary } });
+        } else if (resultMeeting) {
+          resultMeeting.aiSummary = summary;
+        }
+      }).catch((aiErr) => {
+        console.warn('[MeetingController] Auto AI Summary generation notice on end session:', aiErr.message);
+      });
+    }
+
     // Trigger automatic missed-meeting email dispatch for invitees who never joined
     checkAndDispatchMissedMeetingEmails(meeting._id || meeting.meetingId).catch((err) => {
       console.warn('[MeetingController] Missed meeting email dispatch notice on end session:', err.message);

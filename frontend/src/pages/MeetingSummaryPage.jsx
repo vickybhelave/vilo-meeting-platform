@@ -79,14 +79,15 @@ export const MeetingSummaryPage = () => {
     try {
       setLoading(true);
       setError('');
-      const data = await meetingService.getMeetingSummary(id);
-      if (data?.success) {
-        setMeeting(data.data?.meeting || null);
-        setAiSummary(data.data?.aiSummary || null);
-        setTranscripts(data.data?.transcripts || []);
-        setRecordings(data.data?.recordings || []);
+      const res = await meetingService.getMeetingSummary(id);
+      const data = res?.data || res;
+      if (res?.success || data?.meeting || data?.aiSummary) {
+        setMeeting(data.meeting || null);
+        setAiSummary(data.aiSummary || null);
+        setTranscripts(data.transcripts || []);
+        setRecordings(data.recordings || []);
       } else {
-        setError(data?.message || 'Failed to load meeting summary');
+        setError(res?.message || data?.message || 'Failed to load meeting summary');
       }
     } catch (err) {
       console.error('Error loading meeting summary:', err);
@@ -1184,3 +1185,4 @@ export const MeetingSummaryPage = () => {
 };
 
 export default MeetingSummaryPage;
+

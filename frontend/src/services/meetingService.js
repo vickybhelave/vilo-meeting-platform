@@ -81,33 +81,33 @@ export const meetingService = {
 
   async saveTranscripts(meetingId, transcripts) {
     const res = await api.post(`/meetings/${meetingId}/transcripts`, { transcripts });
-    return res.data?.transcripts || [];
+    return res.data?.transcripts || res.transcripts || [];
   },
 
   async getTranscripts(meetingId) {
     const res = await api.get(`/meetings/${meetingId}/transcripts`);
-    return res.data?.transcripts || [];
+    return res.data?.transcripts || res.transcripts || [];
   },
 
   async generateAiSummary(meetingId, data = {}) {
     const payload = typeof data === 'string' ? { transcriptText: data } : data;
     const res = await api.post(`/meetings/${meetingId}/ai-summary`, payload);
-    return res.data;
+    return res;
   },
 
   async getMeetingSummary(meetingId) {
     const res = await api.get(`/meetings/${meetingId}/summary`);
-    return res.data;
+    return res;
   },
 
   async updateActionItemStatus(meetingId, itemId, status) {
     const res = await api.patch(`/meetings/${meetingId}/action-items/${itemId}`, { status });
-    return res.data;
+    return res;
   },
 
   async shareMeetingSummary(meetingId, { recipients = [], note = '' } = {}) {
     const res = await api.post(`/meetings/${meetingId}/share-summary`, { recipients, note });
-    return res.data;
+    return res;
   },
 
   async validateJoin(idOrCode, passcode = '') {

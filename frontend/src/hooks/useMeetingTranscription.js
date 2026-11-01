@@ -6,7 +6,9 @@ export const useMeetingTranscription = (
   meetingId,
   userName = 'Participant',
   isAudioMuted = false,
-  participantNames = []
+  participantNames = [],
+  onTranscriptProduced = null,
+  externalTranscripts = []
 ) => {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcripts, setTranscripts] = useState([]);
@@ -18,6 +20,7 @@ export const useMeetingTranscription = (
   const currentLangRef = useRef('en-IN');
   const participantNamesRef = useRef(participantNames);
   const broadcastCallbackRef = useRef(null);
+  const onTranscriptProducedRef = useRef(onTranscriptProduced);
   const lastBroadcastTimeRef = useRef(0);
   const broadcastTimerRef = useRef(null);
   const restartTimerRef = useRef(null);
@@ -26,6 +29,47 @@ export const useMeetingTranscription = (
   useEffect(() => {
     participantNamesRef.current = participantNames;
   }, [participantNames]);
+
+  useEffect(() => {
+    onTranscriptProducedRef.current = onTranscriptProduced;
+  }, [onTranscriptProduced]);
+
+  // Load existing meeting conversation transcripts on mount or meetingId change
+  useEffect(() => {
+    if (!meetingId) return;
+    let isMounted = true;
+    meetingService.getTranscripts(meetingId).then((history) => {
+      if (isMounted && Array.isArray(history) && history.length > 0) {
+        setTranscripts((prev) => {
+          const idSet = new Set(prev.map((t) => t.id));
+          const toAdd = history.filter((h) => h && h.id && !idSet.has(h.id));
+          if (toAdd.length === 0) return prev;
+          const merged = [...prev, ...toAdd];
+          merged.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+          return merged;
+        });
+      }
+    }).catch((e) => {
+      console.warn('[Transcription] Initial transcript load notice:', e.message);
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, [meetingId]);
+
+  // Sync external multi-participant transcripts from Socket.IO room broadcast
+  useEffect(() => {
+    if (Array.isArray(externalTranscripts) && externalTranscripts.length > 0) {
+      setTranscripts((prev) => {
+        const idSet = new Set(prev.map((t) => t.id));
+        const toAdd = externalTranscripts.filter((et) => et && et.id && !idSet.has(et.id));
+        if (toAdd.length === 0) return prev;
+        const merged = [...prev, ...toAdd];
+        merged.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+        return merged;
+      });
+    }
+  }, [externalTranscripts]);
 
   useEffect(() => {
     isAudioMutedRef.current = isAudioMuted;
@@ -132,18 +176,18 @@ export const useMeetingTranscription = (
           }
         }
 
-        // Transliterate Hindi Devanagari speech into Roman Hinglish in real time
-        const processedFinal = transliterateHindiToHinglish(finalChunk);
-        const processedInterim = transliterateHindiToHinglish(currentInterim);
+        // Verbatim word-to-word speech (preserve original spoken words without rewriting or forced transliteration)
+        const processedFinal = finalChunk.trim();
+        const processedInterim = currentInterim.trim();
 
         // 1. Process Finalized Sentence Chunk Immediately
         if (processedFinal) {
           const newEntry = {
             id: 'ts_' + Date.now() + Math.random().toString(36).substring(2, 6),
-            speaker: userName || 'Speaker',
+            speaker: userName || 'Participant',
             text: processedFinal,
             timestamp: new Date().toISOString(),
-            language: currentLangRef.current || 'hi-IN',
+            language: currentLangRef.current || 'en-IN',
           };
 
           // Cancel any pending throttled interim broadcast and send final immediately
@@ -152,10 +196,16 @@ export const useMeetingTranscription = (
             broadcastTimerRef.current = null;
           }
           if (typeof broadcastCallbackRef.current === 'function') {
-            broadcastCallbackRef.current(processedFinal, true, currentLangRef.current || 'hi-IN');
+            broadcastCallbackRef.current(processedFinal, true, currentLangRef.current || 'en-IN');
+          }
+
+          // Broadcast to multi-participant meeting room via Socket.IO
+          if (typeof onTranscriptProducedRef.current === 'function') {
+            onTranscriptProducedRef.current(newEntry);
           }
 
           setTranscripts((prev) => {
+            if (prev.some((t) => t.id === newEntry.id)) return prev;
             const updated = [...prev, newEntry];
             if (meetingId) {
               meetingService.saveTranscripts(meetingId, [newEntry]).catch((err) => {
@@ -174,13 +224,13 @@ export const useMeetingTranscription = (
           const timeSinceLast = now - lastBroadcastTimeRef.current;
           if (timeSinceLast > 90) {
             lastBroadcastTimeRef.current = now;
-            broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'hi-IN');
+            broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'en-IN');
           } else if (!broadcastTimerRef.current) {
             broadcastTimerRef.current = setTimeout(() => {
               broadcastTimerRef.current = null;
               lastBroadcastTimeRef.current = Date.now();
               if (broadcastCallbackRef.current && processedInterim) {
-                broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'hi-IN');
+                broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'en-IN');
               }
             }, 90 - timeSinceLast);
           }
@@ -298,12 +348,11 @@ export const useMeetingTranscription = (
     setLanguage,
     clearTranscripts,
     addExternalTranscript: (entry) => {
-      if (!entry) return;
-      const cleanEntry = {
-        ...entry,
-        text: transliterateHindiToHinglish(entry.text || ''),
-      };
-      setTranscripts((prev) => [...prev, cleanEntry]);
+      if (!entry || !entry.text) return;
+      setTranscripts((prev) => {
+        if (prev.some((t) => t.id === entry.id)) return prev;
+        return [...prev, entry];
+      });
     },
   };
 };

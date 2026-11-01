@@ -2090,6 +2090,36 @@ export const autoCloseMeetingIfEmpty = async (meetingIdOrCode) => {
     }
   }
 
+  // Auto-generate AI summary on meeting auto-close if transcripts exist
+  (async () => {
+    try {
+      const { generateMeetingAiSummaryService } = await import('./aiSummaryService.js');
+      const targetMeeting = connected
+        ? await Meeting.findOne({ $or: [{ meetingId: meetingIdOrCode }, { meetingCode: meetingIdOrCode }] })
+        : memMeeting;
+      if (
+        targetMeeting &&
+        Array.isArray(targetMeeting.transcripts) &&
+        targetMeeting.transcripts.length > 0 &&
+        !targetMeeting.aiSummary?.isGenerated
+      ) {
+        const summary = await generateMeetingAiSummaryService({
+          title: targetMeeting.title || 'Meeting',
+          transcripts: targetMeeting.transcripts,
+          participants: targetMeeting.participants || [],
+          durationMinutes: targetMeeting.durationMinutes || 30,
+        });
+        if (connected && targetMeeting._id) {
+          await Meeting.findByIdAndUpdate(targetMeeting._id, { $set: { aiSummary: summary } });
+        } else if (memMeeting) {
+          memMeeting.aiSummary = summary;
+        }
+      }
+    } catch (e) {
+      console.warn('[MeetingService] Auto AI Summary generation notice on auto-close:', e.message);
+    }
+  })();
+
   // Trigger missed meeting check after auto-closing empty meeting
   checkAndDispatchMissedMeetingEmails(meetingIdOrCode).catch((err) => {
     console.warn(`[MeetingService] Missed email check notice on auto-close for ${meetingIdOrCode}:`, err.message);

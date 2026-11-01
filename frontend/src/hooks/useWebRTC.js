@@ -104,6 +104,7 @@ export const useWebRTC = () => {
 
   // Phase 6: Live Captions / Subtitles
   const [liveCaptions, setLiveCaptions] = useState([]);
+  const [roomTranscripts, setRoomTranscripts] = useState([]);
 
   // Phase 8: Breakout Rooms
   const [breakoutRooms, setBreakoutRooms] = useState([]);
@@ -1050,6 +1051,8 @@ export const useWebRTC = () => {
     socket.removeAllListeners('recording:started');
     socket.removeAllListeners('recording:stopped');
     socket.removeAllListeners('caption:stream');
+    socket.removeAllListeners('transcript:new');
+    socket.removeAllListeners('transcript:history');
     socket.removeAllListeners('breakout:rooms-created');
     socket.removeAllListeners('breakout:assigned');
     socket.removeAllListeners('breakout:announcement');
@@ -1789,6 +1792,33 @@ export const useWebRTC = () => {
       });
     });
 
+    // Live Room Transcripts Synchronization (Multi-Participant)
+    socket.on('transcript:new', (segment) => {
+      if (!segment || !segment.text) return;
+      setRoomTranscripts((prev) => {
+        if (prev.some((t) => t.id === segment.id)) return prev;
+        const updated = [...prev, segment];
+        return updated;
+      });
+    });
+
+    socket.on('transcript:history', ({ transcripts: history }) => {
+      if (Array.isArray(history) && history.length > 0) {
+        setRoomTranscripts((prev) => {
+          const existingIds = new Set(prev.map((t) => t.id));
+          const merged = [...prev];
+          history.forEach((h) => {
+            if (h && h.id && !existingIds.has(h.id)) {
+              existingIds.add(h.id);
+              merged.push(h);
+            }
+          });
+          merged.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+          return merged;
+        });
+      }
+    });
+
     // Breakout Rooms Events
     socket.on('breakout:rooms-created', ({ rooms }) => {
       setBreakoutRooms(rooms || []);
@@ -2162,8 +2192,9 @@ export const useWebRTC = () => {
         socketRef.current.emit('recording:stop', { meetingId: activeMeetingId });
       }
     },
-    // Phase 6: Live Captions
+    // Phase 6: Live Captions & Multi-Participant Transcripts
     liveCaptions,
+    roomTranscripts,
     sendLiveCaption: (text, language, isFinal = true) => {
       const mid = activeMeetingIdRef.current || activeMeetingId;
       if (socketRef.current && mid && text?.trim()) {
@@ -2174,6 +2205,21 @@ export const useWebRTC = () => {
           speakerName: currentUserRef.current?.name || 'Participant',
           isFinal: Boolean(isFinal),
         });
+      }
+    },
+    sendTranscript: (transcript) => {
+      const mid = activeMeetingIdRef.current || activeMeetingId;
+      if (socketRef.current && mid && transcript?.text?.trim()) {
+        socketRef.current.emit('transcript:send', {
+          meetingId: mid,
+          transcript,
+        });
+      }
+    },
+    requestTranscriptHistory: () => {
+      const mid = activeMeetingIdRef.current || activeMeetingId;
+      if (socketRef.current && mid) {
+        socketRef.current.emit('transcript:get-history', { meetingId: mid });
       }
     },
     // Phase 8: Breakout Rooms

@@ -246,6 +246,12 @@ export const generateMeetingAiSummaryService = async ({
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
 
+  const CANDIDATE_MODELS = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.8-flash',
+  ];
+
   let aiResult = null;
 
   if (apiKey && apiKey.length > 10) {
@@ -264,89 +270,96 @@ INSTRUCTIONS:
 3. Assign action items only to participants mentioned in the dialogue or assign to "Unassigned" if unspecified.
 4. Output structured JSON matching the requested schema.`;
 
-      const generatePromise = ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              overview: {
-                type: Type.STRING,
-                description: '2-3 concise paragraphs summarizing the meeting discussion, decisions, and outcomes.',
-              },
-              discussionTopics: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Main topics and agenda areas covered.',
-              },
-              keyPoints: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Crucial facts, updates, and discussion points.',
-              },
-              decisions: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Decisions and consensus agreed upon during the meeting.',
-              },
-              nextSteps: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Next steps planned for the team.',
-              },
-              actionItems: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING, description: 'Short task title' },
-                    description: { type: Type.STRING, description: 'Task description with context' },
-                    assignee: { type: Type.STRING, description: 'Assigned participant name' },
-                    deadline: { type: Type.STRING, description: 'Explicit deadline or "Not specified"' },
-                    status: { type: Type.STRING, enum: ['pending', 'in_progress', 'completed'] },
+      for (const model of CANDIDATE_MODELS) {
+        try {
+          const generatePromise = ai.models.generateContent({
+            model,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overview: {
+                    type: Type.STRING,
+                    description: '2-3 concise paragraphs summarizing the meeting discussion, decisions, and outcomes.',
                   },
-                  required: ['title', 'description', 'assignee', 'deadline', 'status'],
-                },
-                description: 'Actionable tasks assigned to participants.',
-              },
-              highlights: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    time: { type: Type.STRING, description: 'Timestamp string like 02:15' },
-                    offsetSeconds: { type: Type.NUMBER, description: 'Offset in seconds from start' },
-                    title: { type: Type.STRING, description: 'Highlight title' },
-                    description: { type: Type.STRING, description: 'Brief context of the moment' },
-                    category: {
-                      type: Type.STRING,
-                      enum: ['decision', 'announcement', 'key_moment', 'general'],
+                  discussionTopics: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Main topics and agenda areas covered.',
+                  },
+                  keyPoints: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Crucial facts, updates, and discussion points.',
+                  },
+                  decisions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Decisions and consensus agreed upon during the meeting.',
+                  },
+                  nextSteps: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Next steps planned for the team.',
+                  },
+                  actionItems: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING, description: 'Short task title' },
+                        description: { type: Type.STRING, description: 'Task description with context' },
+                        assignee: { type: Type.STRING, description: 'Assigned participant name' },
+                        deadline: { type: Type.STRING, description: 'Explicit deadline or "Not specified"' },
+                        status: { type: Type.STRING, enum: ['pending', 'in_progress', 'completed'] },
+                      },
+                      required: ['title', 'description', 'assignee', 'deadline', 'status'],
                     },
+                    description: 'Actionable tasks assigned to participants.',
                   },
-                  required: ['time', 'offsetSeconds', 'title', 'description', 'category'],
+                  highlights: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        time: { type: Type.STRING, description: 'Timestamp string like 02:15' },
+                        offsetSeconds: { type: Type.NUMBER, description: 'Offset in seconds from start' },
+                        title: { type: Type.STRING, description: 'Highlight title' },
+                        description: { type: Type.STRING, description: 'Brief context of the moment' },
+                        category: {
+                          type: Type.STRING,
+                          enum: ['decision', 'announcement', 'key_moment', 'general'],
+                        },
+                      },
+                      required: ['time', 'offsetSeconds', 'title', 'description', 'category'],
+                    },
+                    description: 'Crucial moments with exact timestamps for audio seeking.',
+                  },
                 },
-                description: 'Crucial moments with exact timestamps for audio seeking.',
+                required: ['overview', 'discussionTopics', 'keyPoints', 'decisions', 'nextSteps', 'actionItems', 'highlights'],
               },
             },
-            required: ['overview', 'discussionTopics', 'keyPoints', 'decisions', 'nextSteps', 'actionItems', 'highlights'],
-          },
-        },
-      });
+          });
 
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Gemini API call timed out after 20s')), 20000)
-      );
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error(`Gemini ${model} timed out after 25s`)), 25000)
+          );
 
-      const response = await Promise.race([generatePromise, timeoutPromise]);
+          const response = await Promise.race([generatePromise, timeoutPromise]);
 
-      if (response && response.text) {
-        aiResult = JSON.parse(response.text);
-        logger.info(`[Gemini AI] Successfully generated AI summary for meeting "${title}"`);
+          if (response && response.text) {
+            aiResult = JSON.parse(response.text);
+            logger.info(`[Gemini AI] Successfully generated AI summary for meeting "${title}" using model ${model}`);
+            break;
+          }
+        } catch (modelErr) {
+          logger.warn(`[Gemini AI Model Notice] Model ${model} encountered notice: ${modelErr.message}. Trying next candidate model...`);
+        }
       }
     } catch (geminiError) {
-      logger.warn(`[Gemini AI Warning] AI generation failed, using intelligent heuristic analyzer: ${geminiError.message}`);
+      logger.warn(`[Gemini AI Warning] AI generation pipeline notice, using intelligent heuristic analyzer: ${geminiError.message}`);
     }
   }
 

@@ -25,6 +25,7 @@ import {
   deletePoll,
   checkAndExpirePolls,
 } from '../services/pollService.js';
+import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
 import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 // Heartbeat configuration
@@ -776,6 +777,31 @@ export const initializeSockets = (io) => {
         .catch((err) => {
           logger.warn('[Presence] Error sending initial polls to participant:', err.message);
         });
+
+      // Synchronize existing meeting conversation transcripts for late joiners / reconnected users
+      (async () => {
+        let history = [];
+        const { connected: isDbConn } = getDbStatus();
+        if (isDbConn) {
+          try {
+            const doc = await Meeting.findOne({
+              $or: [{ meetingId: canonicalId }, { meetingCode: canonicalId }],
+            }).select('transcripts').lean();
+            if (doc && Array.isArray(doc.transcripts)) {
+              history = doc.transcripts;
+            }
+          } catch (e) {}
+        }
+        if (history.length === 0) {
+          const mem = inMemoryMeetings.find((m) => m.meetingId === canonicalId || m.meetingCode === canonicalId);
+          if (mem && Array.isArray(mem.transcripts)) {
+            history = mem.transcripts;
+          }
+        }
+        if (history.length > 0) {
+          sock.emit('transcript:history', { transcripts: history });
+        }
+      })();
 
       if (typeof callback === 'function') {
         callback({ success: true, role, canonicalId });
@@ -1883,6 +1909,81 @@ export const initializeSockets = (io) => {
       }, true);
     });
 
+    // Live Transcription Segment Broadcast & Persistence (Verbatim Multi-Participant Capture)
+    socket.on('transcript:send', async ({ meetingId, transcript }) => {
+      const mid = meetingId || currentMeetingId;
+      if (!mid || !transcript || !transcript.text || !transcript.text.trim()) return;
+
+      const roomState = activeMeetingRooms.get(mid);
+      const caller = roomState?.participants?.get(socket.id);
+      const name = transcript.speaker || caller?.name || caller?.user?.name || 'Participant';
+      const uid = transcript.speakerId || caller?.userId || caller?.user?.firebaseUid || socket.id;
+
+      const segment = {
+        id: transcript.id || `tr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        speaker: name,
+        speakerId: uid,
+        text: transcript.text.trim(),
+        timestamp: transcript.timestamp ? new Date(transcript.timestamp) : new Date(),
+        offsetSeconds: typeof transcript.offsetSeconds === 'number' ? transcript.offsetSeconds : 0,
+      };
+
+      // 1. Save to MongoDB (with deduplication)
+      const { connected } = getDbStatus();
+      if (connected) {
+        try {
+          await Meeting.findOneAndUpdate(
+            {
+              $or: [{ meetingId: mid }, { meetingCode: mid }],
+              'transcripts.id': { $ne: segment.id },
+            },
+            { $push: { transcripts: segment } }
+          );
+        } catch (dbErr) {
+          logger.warn(`[Socket Transcript] Error saving segment to DB: ${dbErr.message}`);
+        }
+      }
+
+      // 2. Save to In-Memory Meetings
+      const memMeeting = inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid);
+      if (memMeeting) {
+        if (!memMeeting.transcripts) memMeeting.transcripts = [];
+        if (!memMeeting.transcripts.some((t) => t.id === segment.id)) {
+          memMeeting.transcripts.push(segment);
+        }
+      }
+
+      // 3. Broadcast verbatim transcript to all room participants
+      emitToRoom(mid, 'transcript:new', segment, true);
+    });
+
+    // Request transcript history for late joiners or reconnected users
+    socket.on('transcript:get-history', async ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      if (!mid) return;
+
+      let history = [];
+      const { connected } = getDbStatus();
+      if (connected) {
+        try {
+          const doc = await Meeting.findOne({
+            $or: [{ meetingId: mid }, { meetingCode: mid }],
+          }).select('transcripts').lean();
+          if (doc && Array.isArray(doc.transcripts)) {
+            history = doc.transcripts;
+          }
+        } catch (e) {}
+      }
+      if (history.length === 0) {
+        const mem = inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid);
+        if (mem && Array.isArray(mem.transcripts)) {
+          history = mem.transcripts;
+        }
+      }
+
+      socket.emit('transcript:history', { transcripts: history });
+    });
+
     // Network Quality Broadcast
     socket.on('network-quality-update', ({ meetingId, quality }) => {
       const mid = meetingId || currentMeetingId;
@@ -2096,6 +2197,30 @@ export const initializeSockets = (io) => {
             { $set: { status: 'completed' } }
           );
         }
+
+        // Auto-generate AI Summary in background if transcripts exist
+        (async () => {
+          try {
+            const doc = connected
+              ? await Meeting.findOne({ $or: [{ meetingId: mid }, { meetingCode: mid }, { meetingId: canonicalId }] })
+              : inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid || m.meetingId === canonicalId);
+            if (doc && Array.isArray(doc.transcripts) && doc.transcripts.length > 0 && !doc.aiSummary?.isGenerated) {
+              const summary = await generateMeetingAiSummaryService({
+                title: doc.title || 'Meeting',
+                transcripts: doc.transcripts,
+                participants: doc.participants || [],
+                durationMinutes: doc.durationMinutes || 30,
+              });
+              if (connected && doc._id) {
+                await Meeting.findByIdAndUpdate(doc._id, { $set: { aiSummary: summary } });
+              } else if (doc) {
+                doc.aiSummary = summary;
+              }
+            }
+          } catch (aiErr) {
+            logger.warn(`[Socket] Auto AI Summary generation notice on end-meeting-for-all: ${aiErr.message}`);
+          }
+        })();
 
         // Broadcast meeting ended event to everyone in the room across all key variants
         io.in(`meeting_${mid}`).emit('meeting-ended-by-host');
