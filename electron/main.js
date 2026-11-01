@@ -8,11 +8,18 @@ let tray = null;
 const isDev = !app.isPackaged || process.env.NODE_ENV === 'development';
 const ICON_PATH = path.join(__dirname, 'icon.ico');
 
+// Live Production Cloud/Tunnel Endpoint for installed clients outside localhost
+const PRODUCTION_FALLBACK_URL =
+  process.env.VILO_PRODUCTION_URL ||
+  process.env.APP_BASE_URL ||
+  'https://exercise-alaska-actors-alexandria.trycloudflare.com';
+
 /**
  * Resolve Server URL hierarchically:
  * 1. Environment Variable VILO_SERVER_URL
  * 2. User-configured custom endpoint in %APPDATA%/Vilo/vilo-config.json
- * 3. Default active platform server (http://localhost:5000)
+ * 3. In production desktop packages (not dev): Default to live HTTPS production domain
+ * 4. In development mode on host machine: Default to local server (http://localhost:5000)
  */
 function getAppServerUrl() {
   if (process.env.VILO_SERVER_URL && process.env.VILO_SERVER_URL.trim()) {
@@ -29,6 +36,11 @@ function getAppServerUrl() {
     }
   } catch (e) {
     console.warn('[Vilo Electron] Config parse notice:', e.message);
+  }
+
+  // Production desktop apps default to live cloud HTTPS domain so they never depend on localhost
+  if (!isDev) {
+    return PRODUCTION_FALLBACK_URL;
   }
 
   return 'http://localhost:5000';
@@ -67,6 +79,12 @@ function isTrustedOrigin(url) {
     if (VILO_ACTIVE_URL) {
       const activeParsed = new URL(VILO_ACTIVE_URL);
       if (parsed.origin === activeParsed.origin) return true;
+    }
+
+    // 4. Production fallback origin
+    if (PRODUCTION_FALLBACK_URL) {
+      const prodParsed = new URL(PRODUCTION_FALLBACK_URL);
+      if (parsed.origin === prodParsed.origin) return true;
     }
   } catch (e) {
     return false;
