@@ -74,6 +74,9 @@ export const VisualEffectsModal = ({
   useEffect(() => {
     if (isOpen && previewVideoRef.current && localStream) {
       previewVideoRef.current.srcObject = localStream;
+      previewVideoRef.current.muted = true;
+      previewVideoRef.current.defaultMuted = true;
+      previewVideoRef.current.volume = 0;
       previewVideoRef.current.play().catch(() => {});
     }
   }, [isOpen, localStream]);

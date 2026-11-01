@@ -163,6 +163,7 @@ export const ParticipantVideoTile = ({
       if (isLocal) {
         video.muted = true;
         video.defaultMuted = true;
+        video.volume = 0;
       } else {
         video.muted = false;
         video.defaultMuted = false;
@@ -187,6 +188,7 @@ export const ParticipantVideoTile = ({
       if (isLocal) {
         video.muted = true;
         video.defaultMuted = true;
+        video.volume = 0;
       } else {
         video.muted = false;
         video.defaultMuted = false;
@@ -309,7 +311,14 @@ export const ParticipantVideoTile = ({
         autoPlay
         playsInline
         muted={isLocal} // Always mute local video element to avoid audio feedback loop
-        onLoadedMetadata={() => videoRef.current?.play?.().catch(() => {})}
+        onLoadedMetadata={(e) => {
+          if (isLocal && e.currentTarget) {
+            e.currentTarget.muted = true;
+            e.currentTarget.defaultMuted = true;
+            e.currentTarget.volume = 0;
+          }
+          videoRef.current?.play?.().catch(() => {});
+        }}
         className={`w-full h-full ${
           resolvedFit === 'contain' ? 'object-contain bg-black' : 'object-cover'
         } transition-opacity duration-300 ${

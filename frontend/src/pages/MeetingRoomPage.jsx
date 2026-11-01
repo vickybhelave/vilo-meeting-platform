@@ -668,6 +668,9 @@ export const MeetingRoomPage = () => {
         .then((stream) => {
           if (isMounted && preJoinVideoRef.current && stream) {
             preJoinVideoRef.current.srcObject = stream;
+            preJoinVideoRef.current.muted = true;
+            preJoinVideoRef.current.defaultMuted = true;
+            preJoinVideoRef.current.volume = 0;
           }
         })
         .catch((err) => {
@@ -685,6 +688,9 @@ export const MeetingRoomPage = () => {
   useEffect(() => {
     if (preJoinVideoRef.current && localStream && !inCall) {
       preJoinVideoRef.current.srcObject = localStream;
+      preJoinVideoRef.current.muted = true;
+      preJoinVideoRef.current.defaultMuted = true;
+      preJoinVideoRef.current.volume = 0;
     }
   }, [localStream, inCall]);
 

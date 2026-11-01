@@ -12,10 +12,17 @@ const createSilentAudioTrack = () => {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
     const ctx = new AudioContextClass();
-    const oscillator = ctx.createOscillator();
     const dst = ctx.createMediaStreamDestination();
-    oscillator.connect(dst);
-    oscillator.start();
+    // Zero-filled buffer ensures 100% pure digital silence (zero oscillator, zero buzzing, zero feedback)
+    const buffer = ctx.createBuffer(1, ctx.sampleRate || 44100, ctx.sampleRate || 44100);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const gain = ctx.createGain();
+    gain.gain.value = 0; // Pure digital silence
+    source.connect(gain);
+    gain.connect(dst);
+    source.start();
     const track = dst.stream.getAudioTracks()[0];
     if (track) {
       track.enabled = false;
@@ -263,7 +270,9 @@ export const useWebRTC = () => {
 
         if (audio) {
           try {
-            const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            const aStream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
             audioTrack = aStream.getAudioTracks()[0];
           } catch (aErr) {
             console.warn('[WebRTC] Audio fallback failed:', aErr.message);
@@ -433,18 +442,22 @@ export const useWebRTC = () => {
 
       if (isAudioMuted) {
         // User wants to UNMUTE (Turn Mic ON)
-        if (!audioTrack || audioTrack.readyState === 'ended') {
+        const isSyntheticOrDead = !audioTrack || audioTrack.readyState === 'ended' || audioTrack._isSilent;
+        if (isSyntheticOrDead) {
           try {
             const newStream = await navigator.mediaDevices.getUserMedia({
               audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
             });
             const newTrack = newStream.getAudioTracks()[0];
             if (newTrack) {
+              if (audioTrack) {
+                try { audioTrack.stop(); } catch (e) {}
+                if (stream) stream.removeTrack(audioTrack);
+              }
               if (!stream) {
                 stream = new MediaStream([newTrack]);
                 localStreamRef.current = stream;
               } else {
-                if (audioTrack) stream.removeTrack(audioTrack);
                 stream.addTrack(newTrack);
               }
               audioTrack = newTrack;
@@ -465,8 +478,17 @@ export const useWebRTC = () => {
           }
         }
 
-        if (audioTrack) {
+        // Only unmute if we successfully have a live real microphone track
+        const hasLiveRealTrack = audioTrack && !audioTrack._isSilent && audioTrack.readyState === 'live';
+        if (hasLiveRealTrack) {
           audioTrack.enabled = true;
+          setIsAudioMuted(false);
+        } else {
+          // Keep muted if hardware mic access was not granted
+          if (audioTrack) {
+            audioTrack.enabled = false;
+          }
+          setIsAudioMuted(true);
         }
 
         peersRef.current.forEach((pc) => {
@@ -482,12 +504,11 @@ export const useWebRTC = () => {
         const updatedStream = new MediaStream(stream ? stream.getTracks() : []);
         localStreamRef.current = updatedStream;
         setLocalStream(updatedStream);
-        setIsAudioMuted(false);
 
         if (socketRef.current && socketRef.current.connected) {
           socketRef.current.emit('toggle-audio', {
             meetingId: activeMeetingIdRef.current || activeMeetingId,
-            audioEnabled: true,
+            audioEnabled: Boolean(hasLiveRealTrack),
           });
         }
       } else {

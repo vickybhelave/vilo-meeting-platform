@@ -33,8 +33,13 @@ export const ScreenShareStage = ({
   useEffect(() => {
     if (videoRef.current && stream) {
       videoRef.current.srcObject = stream;
+      if (isLocal) {
+        videoRef.current.muted = true;
+        videoRef.current.defaultMuted = true;
+        videoRef.current.volume = 0;
+      }
     }
-  }, [stream]);
+  }, [stream, isLocal]);
 
   // Handle Fullscreen Toggle (both CSS overlay and browser Fullscreen API)
   const toggleFullscreen = useCallback(async () => {
