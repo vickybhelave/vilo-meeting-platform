@@ -32,10 +32,21 @@ import { protect } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
-// Publicly readable participant count for Pre-Join screen
+// Enforce authentication across all meeting routes (mandatory backend protection)
+router.use(protect);
+
+// Live participant count
 router.get('/:id/participant-count', getActiveParticipantCount);
 
-router.use(protect);
+// Calendar sharing & availability routes
+router.get('/calendar/user/:userId', getSharedCalendar);
+router.get('/calendar/availability/:userId', getAvailability);
+router.post('/calendar/book', bookCalendarSlot);
+
+// Specific queries (must be before /:id)
+router.get('/', getMeetings);
+router.get('/invitations', getInvitations);
+router.patch('/invitations/:id', respondToInvite);
 
 // Meeting creations
 router.post('/', createMeeting);
@@ -44,18 +55,9 @@ router.post('/schedule', schedule);
 router.post('/validate-recurrence', validateRecurrence);
 router.post('/test-email', testEmail);
 
-// Meeting queries
-router.get('/', getMeetings);
-router.get('/invitations', getInvitations);
-router.patch('/invitations/:id', respondToInvite);
-
-// Calendar sharing & availability routes
-router.get('/calendar/user/:userId', getSharedCalendar);
-router.get('/calendar/availability/:userId', getAvailability);
-router.post('/calendar/book', bookCalendarSlot);
-
-// Meeting by ID or Code
+// Meeting details for authorized users
 router.get('/:id', getMeetingDetails);
+
 router.get('/:id/session-status', getParticipantSessionStatus);
 router.put('/:id', updateMeeting);
 router.patch('/:id', updateMeeting);

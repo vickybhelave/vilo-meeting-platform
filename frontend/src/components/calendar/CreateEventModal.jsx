@@ -21,6 +21,7 @@ import {
   Bell,
   Sliders,
   Flag,
+  Shield,
 } from 'lucide-react';
 import UserSearchSelect from '../UserSearchSelect.jsx';
 import { RecurrenceSelector } from './RecurrenceSelector.jsx';
@@ -77,6 +78,10 @@ export const CreateEventModal = ({
   // Meeting-specific
   const [passcode, setPasscode] = useState('');
   const [selectedInvitees, setSelectedInvitees] = useState([]);
+  const [privacy, setPrivacy] = useState('default');
+  const [waitingRoom, setWaitingRoom] = useState(false);
+  const [participantScreenShare, setParticipantScreenShare] = useState(true);
+  const [chatEnabled, setChatEnabled] = useState(true);
 
   // Goal-specific
   const [goalStatus, setGoalStatus] = useState('not_started'); // 'not_started' | 'in_progress' | 'completed'
@@ -245,9 +250,9 @@ export const CreateEventModal = ({
         // Invitees
         invitees: activeTab === 'meeting' || activeTab === 'event' ? selectedInvitees : [],
         settings: {
-          waitingRoom: false,
-          participantScreenShare: true,
-          chatEnabled: true,
+          waitingRoom: activeTab === 'meeting' ? waitingRoom : false,
+          participantScreenShare: activeTab === 'meeting' ? participantScreenShare : true,
+          chatEnabled: activeTab === 'meeting' ? chatEnabled : true,
         },
       };
 
@@ -671,17 +676,52 @@ export const CreateEventModal = ({
             </div>
           )}
 
-          {/* Passcode (Only for Meeting) */}
+          {/* Passcode & Meeting Controls (Only for Meeting) */}
           {activeTab === 'meeting' && (
-            <div className="flex items-center gap-3">
-              <Lock className="w-5 h-5 text-slate-400 shrink-0" />
-              <input
-                type="text"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Optional meeting passcode"
-                className="flex-1 px-3 py-1.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:border-blue-500"
-              />
+            <div className="space-y-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-blue-600" />
+                Meeting Security & Control
+              </span>
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Optional meeting passcode (e.g. 582910)"
+                  className="flex-1 px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:border-blue-500"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={waitingRoom}
+                    onChange={(e) => setWaitingRoom(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span className="text-slate-700 dark:text-slate-300 text-[11px]">Waiting Room</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={participantScreenShare}
+                    onChange={(e) => setParticipantScreenShare(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span className="text-slate-700 dark:text-slate-300 text-[11px]">Screen Share</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={chatEnabled}
+                    onChange={(e) => setChatEnabled(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500"
+                  />
+                  <span className="text-slate-700 dark:text-slate-300 text-[11px]">Chat Allowed</span>
+                </label>
+              </div>
             </div>
           )}
 

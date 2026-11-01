@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   Bell,
@@ -19,7 +19,11 @@ import {
   Moon,
   Clock,
   Smartphone,
-  Mail,
+  ArrowLeft,
+  ChevronRight,
+  X,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import { useNotifications } from '../hooks/useNotifications.js';
@@ -27,20 +31,69 @@ import soundService from '../services/soundService.js';
 import UserAvatar from '../components/UserAvatar.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import ReminderSelector from '../components/ReminderSelector.jsx';
+import ImageCropModal from '../components/ImageCropModal.jsx';
 import { formatDate } from '../utils/dateFormatter.js';
 
 export const SettingsPage = () => {
   const { user, updateProfile, updateStatus, logout } = useAuth();
 
   const [activeTab, setActiveTab] = useState('profile');
+  const [mobileSelectedSection, setMobileSelectedSection] = useState(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      return null;
+    }
+    return 'profile';
+  });
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    const handleReset = () => {
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setMobileSelectedSection(null);
+      }
+    };
+    window.addEventListener('reset-settings-menu', handleReset);
+    return () => window.removeEventListener('reset-settings-menu', handleReset);
+  }, []);
 
   // 1. Profile State
   const [name, setName] = useState(user?.name || '');
   const [profilePhoto, setProfilePhoto] = useState(user?.profilePhoto || '');
   const [status, setStatus] = useState(user?.status || 'active');
+
+  // Photo view/change modal, crop modal and file input ref
+  const [showPhotoOptionsModal, setShowPhotoOptionsModal] = useState(false);
+  const [showViewPhotoModal, setShowViewPhotoModal] = useState(false);
+  const [showCropModal, setShowCropModal] = useState(false);
+  const [imageToCrop, setImageToCrop] = useState('');
+  const fileInputRef = useRef(null);
+
+  const handlePhotoFileSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+      setErrorMsg('Please select a valid image file (PNG, JPG, WEBP).');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setImageToCrop(event.target.result);
+      setShowCropModal(true);
+      setErrorMsg('');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleCropComplete = (croppedDataUrl) => {
+    setProfilePhoto(croppedDataUrl);
+    setSuccessMsg('Photo adjusted & framed! Click "Save Settings" below to apply changes.');
+    setErrorMsg('');
+  };
 
   const { requestPushPermission, pushPermissionStatus } = useNotifications();
 
@@ -153,12 +206,48 @@ export const SettingsPage = () => {
   };
 
   const navSections = [
-    { key: 'profile', label: 'Profile', icon: User },
-    { key: 'notifications', label: 'Notifications', icon: Bell },
-    { key: 'meeting', label: 'Meeting', icon: Calendar },
-    { key: 'audiovideo', label: 'Audio / Video', icon: Volume2 },
-    { key: 'privacy', label: 'Privacy', icon: Eye },
-    { key: 'security', label: 'Security', icon: Shield },
+    {
+      key: 'profile',
+      label: 'Profile',
+      description: 'Display name, photo, and presence',
+      icon: User,
+    },
+    {
+      key: 'notifications',
+      label: 'Notifications',
+      description: 'Alerts, quiet hours, and reminders',
+      icon: Bell,
+    },
+    {
+      key: 'meeting',
+      label: 'Meetings',
+      description: 'Default duration, waiting room, and chat',
+      icon: Calendar,
+    },
+    {
+      key: 'audio',
+      label: 'Audio',
+      description: 'Microphone default and noise suppression',
+      icon: Mic,
+    },
+    {
+      key: 'video',
+      label: 'Video',
+      description: 'Camera default, mirror preview, quality',
+      icon: Video,
+    },
+    {
+      key: 'privacy',
+      label: 'Privacy',
+      description: 'Search visibility and online presence',
+      icon: Eye,
+    },
+    {
+      key: 'security',
+      label: 'Security',
+      description: 'Passcode protection and account info',
+      icon: Shield,
+    },
   ];
 
   return (
@@ -187,10 +276,81 @@ export const SettingsPage = () => {
         </div>
       )}
 
-      {/* Main Container */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden flex flex-col md:flex-row">
-        {/* Navigation Sidebar */}
-        <aside className="w-full md:w-64 border-b md:border-b-0 md:border-r border-slate-100 dark:border-slate-800 p-3 sm:p-4 bg-slate-50/60 dark:bg-slate-900/60 shrink-0">
+      {/* Mobile Options Menu (Visible on mobile when no section is selected) */}
+      {mobileSelectedSection === null && (
+        <div className="md:hidden space-y-4 animate-fadeIn">
+          {/* User Profile Card */}
+          <div className="p-4 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between">
+            <div className="flex items-center gap-3 min-w-0">
+              <UserAvatar user={{ ...user, profilePhoto, status }} size="lg" showStatus={true} />
+              <div className="min-w-0">
+                <h2 className="font-bold text-slate-900 dark:text-white text-sm truncate">
+                  {name || user?.name || 'My Account'}
+                </h2>
+                <p className="text-xs text-slate-400 truncate">{user?.email}</p>
+                <div className="mt-1 flex items-center gap-2">
+                  <StatusBadge status={status} />
+                  <span className="text-[10px] font-mono text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+                    {user?.role || 'user'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Options List */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
+            {navSections.map((sec) => {
+              const Icon = sec.icon;
+              return (
+                <button
+                  key={sec.key}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(sec.key);
+                    setMobileSelectedSection(sec.key);
+                  }}
+                  className="w-full flex items-center justify-between p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition cursor-pointer text-left group"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-sm font-bold text-slate-900 dark:text-white block truncate">
+                        {sec.label}
+                      </span>
+                      <span className="text-xs text-slate-400 block truncate">
+                        {sec.description}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 ml-2 group-hover:translate-x-0.5 transition-transform" />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Log Out Button */}
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={logout}
+              className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 text-xs font-bold border border-rose-200 dark:border-rose-900/50 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Log Out</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Settings Container (Desktop always, Mobile when a section is selected) */}
+      <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden flex flex-col md:flex-row ${
+        mobileSelectedSection === null ? 'hidden md:flex' : 'flex'
+      }`}>
+        {/* Navigation Sidebar (Desktop only) */}
+        <aside className="hidden md:block w-64 border-r border-slate-100 dark:border-slate-800 p-4 bg-slate-50/60 dark:bg-slate-900/60 shrink-0">
           <nav className="space-y-1">
             {navSections.map((sec) => {
               const Icon = sec.icon;
@@ -199,7 +359,10 @@ export const SettingsPage = () => {
                 <button
                   key={sec.key}
                   type="button"
-                  onClick={() => setActiveTab(sec.key)}
+                  onClick={() => {
+                    setActiveTab(sec.key);
+                    setMobileSelectedSection(sec.key);
+                  }}
                   className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer text-left ${
                     isActive
                       ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/20'
@@ -215,7 +378,19 @@ export const SettingsPage = () => {
         </aside>
 
         {/* Section Content Pane */}
-        <div className="flex-1 p-6 sm:p-8 min-w-0">
+        <div className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">
+          {/* Mobile Back to Options Button */}
+          <div className="md:hidden mb-4">
+            <button
+              type="button"
+              onClick={() => setMobileSelectedSection(null)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs transition cursor-pointer shadow-xs active:scale-95"
+            >
+              <ArrowLeft className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>Back to Options</span>
+            </button>
+          </div>
+
           <form onSubmit={handleSaveAll} className="space-y-6">
             {/* 1. PROFILE SECTION */}
             {activeTab === 'profile' && (
@@ -230,21 +405,80 @@ export const SettingsPage = () => {
                   </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6 pb-4">
-                  <UserAvatar user={{ ...user, profilePhoto, status }} size="xl" showStatus={true} />
-                  <div className="space-y-1">
-                    <h3 className="font-bold text-slate-900 dark:text-white text-base">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 pb-3">
+                  {/* Clickable Profile Avatar with Hover Edit Overlay */}
+                  <div
+                    className="relative group cursor-pointer shrink-0"
+                    onClick={() => setShowPhotoOptionsModal(true)}
+                    title="Click to View or Change Photo"
+                  >
+                    <UserAvatar
+                      user={{ ...user, profilePhoto, status }}
+                      size="xl"
+                      showStatus={true}
+                    />
+                    <div className="absolute inset-0 rounded-full bg-slate-950/50 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-white text-[10px] font-bold">
+                      <Camera className="w-4 h-4 mb-0.5" />
+                      <span>Edit</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 min-w-0">
+                    <h3 className="font-bold text-slate-900 dark:text-white text-base truncate">
                       {name || user?.name}
                     </h3>
-                    <p className="text-xs text-slate-400">{user?.email}</p>
-                    <div className="pt-1 flex items-center gap-2">
+                    <p className="text-xs text-slate-400 truncate">{user?.email}</p>
+                    <div className="pt-0.5 flex items-center gap-2">
                       <StatusBadge status={status} />
                       <span className="text-[10px] font-mono text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
                         {user?.role || 'user'}
                       </span>
                     </div>
+
+                    {/* Direct View / Change Action Buttons */}
+                    <div className="flex items-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowViewPhotoModal(true)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer shadow-xs active:scale-95"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>View</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 text-xs font-semibold transition cursor-pointer shadow-xs active:scale-95"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Change</span>
+                      </button>
+                      {profilePhoto && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfilePhoto('');
+                            setSuccessMsg('Photo removed! Click "Save Settings" below to apply.');
+                          }}
+                          title="Remove custom photo"
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-500 text-xs font-medium transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Remove</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
+
+                {/* Hidden File Input for Image Selection */}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/jpg,image/webp"
+                  onChange={handlePhotoFileSelect}
+                  className="hidden"
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Display Name */}
@@ -282,20 +516,6 @@ export const SettingsPage = () => {
                     <p className="text-[11px] text-slate-400 mt-1">
                       Managed via Firebase Google Authentication. Cannot be altered.
                     </p>
-                  </div>
-
-                  {/* Profile Photo URL */}
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
-                      Profile Photo URL
-                    </label>
-                    <input
-                      type="url"
-                      placeholder="https://..."
-                      value={profilePhoto}
-                      onChange={(e) => setProfilePhoto(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                    />
                   </div>
                 </div>
 
@@ -697,16 +917,16 @@ export const SettingsPage = () => {
               </div>
             )}
 
-            {/* 4. AUDIO / VIDEO SECTION */}
-            {activeTab === 'audiovideo' && (
+            {/* 4. AUDIO SECTION */}
+            {activeTab === 'audio' && (
               <div className="space-y-6 animate-fadeIn">
                 <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
                   <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Volume2 className="w-5 h-5 text-indigo-600" />
-                    <span>Audio & Video Preferences</span>
+                    <Mic className="w-5 h-5 text-indigo-600" />
+                    <span>Audio Preferences</span>
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Configure your hardware defaults and video stream quality preferences
+                    Configure your microphone defaults, noise reduction, and sound feedback
                   </p>
                 </div>
 
@@ -716,16 +936,6 @@ export const SettingsPage = () => {
                       key: 'defaultAudio',
                       title: 'Microphone Enabled on Join',
                       desc: 'Automatically activate microphone when entering meeting rooms',
-                    },
-                    {
-                      key: 'defaultVideo',
-                      title: 'Camera Enabled on Join',
-                      desc: 'Automatically start local video stream when entering meeting rooms',
-                    },
-                    {
-                      key: 'mirrorVideo',
-                      title: 'Mirror Local Video Preview',
-                      desc: 'Flip your own camera view horizontally to match a mirror reflection',
                     },
                     {
                       key: 'noiseSuppression',
@@ -757,11 +967,83 @@ export const SettingsPage = () => {
                   ))}
                 </div>
 
+                {/* Audio Output Test */}
+                <div className="p-4 rounded-2xl bg-slate-50/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <Volume2 className="w-4 h-4 text-indigo-500" />
+                      <span>Test Speaker & Sound Alerts</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Verify that your speakers or headphones can play notification sounds
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => soundService.testSound('notification')}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-600 dark:text-indigo-400 font-semibold text-xs border border-indigo-200 dark:border-indigo-800 transition cursor-pointer"
+                  >
+                    Play Test Chime
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 5. VIDEO SECTION */}
+            {activeTab === 'video' && (
+              <div className="space-y-6 animate-fadeIn">
+                <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Video className="w-5 h-5 text-indigo-600" />
+                    <span>Video Preferences</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Configure your camera defaults, mirror preview, and video stream quality
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {[
+                    {
+                      key: 'defaultVideo',
+                      title: 'Camera Enabled on Join',
+                      desc: 'Automatically start local video stream when entering meeting rooms',
+                    },
+                    {
+                      key: 'mirrorVideo',
+                      title: 'Mirror Local Video Preview',
+                      desc: 'Flip your own camera view horizontally to match a mirror reflection',
+                    },
+                  ].map((item) => (
+                    <label
+                      key={item.key}
+                      className="flex items-start justify-between p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition cursor-pointer"
+                    >
+                      <div className="pr-4">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                          {item.title}
+                        </span>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                          {item.desc}
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(avPrefs[item.key])}
+                        onChange={(e) =>
+                          setAvPrefs({ ...avPrefs, [item.key]: e.target.checked })
+                        }
+                        className="w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 mt-0.5 cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+
                 <div className="pt-2">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
                     Preferred Video Resolution
                   </label>
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {[
                       { key: '720p', label: '720p HD (Recommended)' },
                       { key: '1080p', label: '1080p Full HD' },
@@ -927,6 +1209,160 @@ export const SettingsPage = () => {
           </form>
         </div>
       </div>
+
+      {/* ========================================================
+       * 1. Profile Photo Options Modal (View / Change / Remove)
+       * ======================================================== */}
+      {showPhotoOptionsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn"
+          onClick={() => setShowPhotoOptionsModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm w-full p-5 shadow-2xl relative select-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                <Camera className="w-4 h-4 text-indigo-500" />
+                <span>Profile Photo Options</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPhotoOptionsModal(false)}
+                className="p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Avatar Preview */}
+            <div className="py-5 flex flex-col items-center justify-center gap-2">
+              <div className="p-1 rounded-full border-2 border-indigo-500/20 shadow-md">
+                <UserAvatar user={{ ...user, profilePhoto }} size="2xl" showStatus={false} />
+              </div>
+              <span className="text-xs font-bold text-slate-900 dark:text-white mt-1">
+                {name || user?.name}
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Choose an action below
+              </span>
+            </div>
+
+            {/* Actions: View / Change / Remove */}
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPhotoOptionsModal(false);
+                  setShowViewPhotoModal(true);
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-900 dark:text-white text-xs font-bold transition cursor-pointer active:scale-[0.98]"
+              >
+                <Eye className="w-4 h-4 text-indigo-500" />
+                <span>View Full Photo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPhotoOptionsModal(false);
+                  fileInputRef.current?.click();
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-md shadow-indigo-600/25 active:scale-[0.98]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Change Photo (Upload)</span>
+              </button>
+
+              {profilePhoto && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfilePhoto('');
+                    setShowPhotoOptionsModal(false);
+                    setSuccessMsg('Photo removed! Click "Save Settings" below to apply.');
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove Custom Photo</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+       * 2. View Photo Full Lightbox Modal
+       * ======================================================== */}
+      {showViewPhotoModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn"
+          onClick={() => setShowViewPhotoModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-sm sm:max-w-md w-full p-6 shadow-2xl relative select-none flex flex-col items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setShowViewPhotoModal(false)}
+              className="absolute top-4 right-4 p-1.5 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              title="Close"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="w-48 h-48 sm:w-56 sm:h-56 rounded-full overflow-hidden border-4 border-indigo-500/30 shadow-2xl my-3">
+              <UserAvatar
+                user={{ ...user, profilePhoto }}
+                size="4xl"
+                showStatus={false}
+                className="w-full h-full"
+              />
+            </div>
+
+            <h3 className="font-extrabold text-base text-slate-900 dark:text-white mt-2">
+              {name || user?.name}
+            </h3>
+            <p className="text-xs text-slate-400 mb-5">{user?.email}</p>
+
+            <div className="flex items-center gap-2.5 w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowViewPhotoModal(false);
+                  fileInputRef.current?.click();
+                }}
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shadow-md shadow-indigo-600/25 active:scale-[0.98]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Change Photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowViewPhotoModal(false)}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold transition cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+       * 3. Interactive Image Crop, Pan & Zoom Modal
+       * ======================================================== */}
+      <ImageCropModal
+        isOpen={showCropModal}
+        imageSrc={imageToCrop}
+        onClose={() => setShowCropModal(false)}
+        onCropComplete={handleCropComplete}
+        userName={name || user?.name}
+      />
     </div>
   );
 };

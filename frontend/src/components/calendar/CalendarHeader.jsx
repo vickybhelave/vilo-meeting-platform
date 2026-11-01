@@ -140,7 +140,7 @@ export const CalendarHeader = ({
         </div>
 
         {/* Formatted Date Title */}
-        <h2 className="text-base sm:text-xl font-medium text-slate-800 dark:text-slate-100 ml-1 sm:ml-2 truncate">
+        <h2 className="text-sm sm:text-xl font-medium text-slate-800 dark:text-slate-100 ml-1 sm:ml-2 truncate max-w-[130px] xs:max-w-[190px] sm:max-w-none min-w-0">
           {getHeaderDateTitle()}
         </h2>
       </div>

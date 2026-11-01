@@ -505,11 +505,10 @@ export class SoundService {
   }
 
   /**
-   * Participant Left Call Sound (intentionally silent per requirement)
+   * Participant Left Call Sound (plays meeting-ended.mp3 per requirement)
    */
   playLeaveSound(eventId = null, isForce = false) {
-    // Departure does NOT play participant-joined sound. Silent no-op.
-    return Promise.resolve();
+    return this.playMeetingEndedSound(eventId, isForce);
   }
 
   /**

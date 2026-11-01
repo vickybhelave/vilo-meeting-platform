@@ -62,7 +62,7 @@ googleProvider.setCustomParameters({
  */
 export const signInWithGoogle = async () => {
   if (!auth || !googleProvider) {
-    throw new Error('Firebase Auth initialize nahi hua hai. Kripya connection check karein.');
+    throw new Error('Firebase Auth is not initialized. Please check your connection.');
   }
 
   try {
@@ -80,13 +80,13 @@ export const signInWithGoogle = async () => {
   } catch (error) {
     console.error('Firebase Google Sign-In error:', error);
     if (error.code === 'auth/popup-closed-by-user') {
-      throw new Error('Google Sign-In popup band kar diya gaya. Dashboard open karne ke liye Google se sign in karein.');
+      throw new Error('Google Sign-In popup was closed. Please sign in with Google to continue.');
     } else if (error.code === 'auth/operation-not-allowed') {
-      throw new Error('Firebase Console me Google provider enabled nahi hai. Kripya Firebase Console > Authentication > Sign-in method me Google enable karein.');
+      throw new Error('Google provider is not enabled in Firebase Console. Please enable Google provider in Firebase Console > Authentication > Sign-in method.');
     } else if (error.code === 'auth/unauthorized-domain') {
-      throw new Error(`Domain (${window.location.hostname}) Firebase authorized domains me added nahi hai.`);
+      throw new Error(`Domain (${window.location.hostname}) is not added to Firebase authorized domains.`);
     } else if (error.code === 'auth/popup-blocked') {
-      throw new Error('Browser popup blocker ne window block kar di. Kripya popups allow karein.');
+      throw new Error('Browser popup blocker blocked the sign-in window. Please allow popups for this site.');
     }
     throw new Error(error.message || 'Google Sign-In failed. Please try again.');
   }

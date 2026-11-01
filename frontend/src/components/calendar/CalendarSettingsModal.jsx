@@ -31,9 +31,9 @@ export const CalendarSettingsModal = ({
   const [firstDayOfWeek, setFirstDayOfWeek] = useState(0);
   const [timezone, setTimezone] = useState('GMT+05:30');
   const [workingHoursEnabled, setWorkingHoursEnabled] = useState(true);
-  const [workStart, setWorkStart] = useState('09:00');
-  const [workEnd, setWorkEnd] = useState('17:00');
-  const [workDays, setWorkDays] = useState([1, 2, 3, 4, 5]);
+  const [workStart, setWorkStart] = useState('08:00');
+  const [workEnd, setWorkEnd] = useState('23:30');
+  const [workDays, setWorkDays] = useState([0, 1, 2, 3, 4, 5, 6]);
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,9 +58,9 @@ export const CalendarSettingsModal = ({
           if (s.timezone) setTimezone(s.timezone);
           if (s.workingHours) {
             setWorkingHoursEnabled(s.workingHours.enabled ?? true);
-            setWorkStart(s.workingHours.start || '09:00');
-            setWorkEnd(s.workingHours.end || '17:00');
-            setWorkDays(s.workingHours.days || [1, 2, 3, 4, 5]);
+            setWorkStart(s.workingHours.start || '08:00');
+            setWorkEnd(s.workingHours.end || '23:30');
+            setWorkDays(s.workingHours.days || [0, 1, 2, 3, 4, 5, 6]);
           }
         }
       } catch (err) {

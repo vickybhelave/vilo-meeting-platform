@@ -19,6 +19,7 @@ import {
 import { meetingService } from '../services/meetingService.js';
 import { formatTime } from '../utils/dateFormatter.js';
 import { downloadMeetingReportPdf } from '../utils/meetingReportPdf.js';
+import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 export const InMeetingTranscriptDrawer = ({
   isOpen,
@@ -48,7 +49,9 @@ export const InMeetingTranscriptDrawer = ({
   if (!isOpen) return null;
 
   const handleCopyTranscript = () => {
-    const text = transcripts.map((t) => `[${formatTime(t.timestamp)}] ${t.speaker}: ${t.text}`).join('\n');
+    const text = transcripts
+      .map((t) => `[${formatTime(t.timestamp)}] ${t.speaker}: ${transliterateHindiToHinglish(t.text)}`)
+      .join('\n');
     navigator.clipboard.writeText(text);
     setCopiedTranscript(true);
     setTimeout(() => setCopiedTranscript(false), 2000);
@@ -113,7 +116,7 @@ export const InMeetingTranscriptDrawer = ({
   };
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[450px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-slideLeft">
+    <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[450px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-slideLeft pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Header */}
       <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -256,7 +259,7 @@ export const InMeetingTranscriptDrawer = ({
                       <span>{formatTime(t.timestamp)}</span>
                     </div>
                     <p className="text-slate-700 dark:text-slate-300 leading-relaxed font-normal">
-                      {t.text}
+                      {transliterateHindiToHinglish(t.text)}
                     </p>
                   </div>
                 ))}
@@ -265,7 +268,7 @@ export const InMeetingTranscriptDrawer = ({
                 {interimText && (
                   <div className="p-3 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200/50 dark:border-indigo-800/50 text-xs text-indigo-700 dark:text-indigo-300 italic animate-pulse">
                     <span className="font-bold mr-1">Speaking:</span>
-                    <span>{interimText}</span>
+                    <span>{transliterateHindiToHinglish(interimText)}</span>
                   </div>
                 )}
               </>

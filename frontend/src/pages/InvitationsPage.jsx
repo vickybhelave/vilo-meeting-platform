@@ -215,7 +215,7 @@ export const InvitationsPage = () => {
                 </div>
 
                 {/* Response Action Buttons */}
-                <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+                <div className="flex items-center gap-2 shrink-0 self-stretch sm:self-auto justify-end sm:justify-start pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
                   {isPending ? (
                     <>
                       <button

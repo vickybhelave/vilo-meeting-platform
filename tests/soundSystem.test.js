@@ -505,18 +505,18 @@ describe('Vilo Meeting Platform — Audio Notification System Test Suite', () =>
       );
     });
 
-    test('Participant leaving active meeting does NOT trigger meeting-ended sound', async () => {
+    test('Participant leaving active meeting triggers meeting-ended sound per requirement', async () => {
       const service = new SoundService();
       const pool = service.audioPool.get(SOUND_ASSETS.MEETING_ENDED);
       const initialPlays = pool.reduce((sum, a) => sum + a.playCount, 0);
 
-      // Normal departure calls playLeaveSound, NOT playMeetingEndedSound
-      await service.playLeaveSound('leave_evt_99');
+      // Now departure calls playLeaveSound which plays meeting-ended.mp3
+      await service.playLeaveSound('leave_evt_99', true);
 
       assert.equal(
         pool.reduce((sum, a) => sum + a.playCount, 0),
-        initialPlays,
-        'Participant departure does not trigger meeting-ended sound'
+        initialPlays + 1,
+        'Participant departure triggers meeting-ended sound'
       );
     });
   });

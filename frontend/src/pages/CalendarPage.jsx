@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   CalendarHeader,
 } from '../components/calendar/CalendarHeader.jsx';
@@ -32,8 +32,9 @@ import {
 } from 'lucide-react';
 import UserAvatar from '../components/UserAvatar.jsx';
 
-export const CalendarPage = () => {
+export const CalendarPage = ({ initialScheduleOpen = false }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
   const {
     meetings,
@@ -48,7 +49,7 @@ export const CalendarPage = () => {
   const [currentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [view, setView] = useState('day'); // 'day' | 'week' | 'month' | 'agenda'
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
   const [searchQuery, setSearchQuery] = useState('');
 
   // Shared calendar / "Meet with..." state
@@ -63,7 +64,7 @@ export const CalendarPage = () => {
     defaultView: 'day',
     firstDayOfWeek: 0,
     timezone: 'GMT+05:30',
-    workingHours: { enabled: true, start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] },
+    workingHours: { enabled: true, start: '09:00', end: '17:00', days: [0, 1, 2, 3, 4, 5, 6] },
   });
 
   // Type filter checkboxes state
@@ -238,10 +239,13 @@ export const CalendarPage = () => {
 
   const handleSelectDateFromMini = (d) => {
     setSelectedDate(d);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
   };
 
   // Open create modal with prefilled data or eventType
-  const handleOpenCreate = (slotOrType = {}) => {
+  const handleOpenCreate = useCallback((slotOrType = {}) => {
     setCreateSlotData({
       date: slotOrType.date || selectedDate,
       hour: slotOrType.hour !== undefined ? slotOrType.hour : 9,
@@ -251,7 +255,22 @@ export const CalendarPage = () => {
       durationMinutes: slotOrType.durationMinutes || 60,
     });
     setCreateModalOpen(true);
-  };
+  }, [selectedDate]);
+
+  // Sync route /meetings/schedule or /schedule to auto-open Schedule Meeting modal
+  useEffect(() => {
+    const isSchedule = initialScheduleOpen || location.pathname.startsWith('/meetings/schedule') || location.pathname.startsWith('/schedule');
+    if (isSchedule) {
+      handleOpenCreate({ eventType: 'meeting' });
+    }
+  }, [initialScheduleOpen, location.pathname, handleOpenCreate]);
+
+  const handleCloseCreateModal = useCallback(() => {
+    setCreateModalOpen(false);
+    if (location.pathname.startsWith('/meetings/schedule') || location.pathname.startsWith('/schedule')) {
+      navigate('/calendar', { replace: true });
+    }
+  }, [location.pathname, navigate]);
 
   // Click on empty time slot to create
   const handleCreateAtTime = (date, hour, minutes = 0) => {
@@ -309,11 +328,19 @@ export const CalendarPage = () => {
 
       {/* Main Area: Sidebar + Calendar View */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Mobile Backdrop for Calendar Sidebar */}
+        {sidebarOpen && (
+          <div
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden fixed inset-0 top-16 bg-black/50 z-20 backdrop-blur-xs"
+          />
+        )}
+
         {/* Left Sidebar */}
         <div
           className={`shrink-0 transition-all duration-300 ease-in-out border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-y-auto ${
             sidebarOpen
-              ? 'w-64 sm:w-72 lg:w-76 translate-x-0'
+              ? 'fixed inset-y-16 left-0 z-30 shadow-2xl w-64 sm:w-72 lg:static lg:inset-auto lg:shadow-none lg:w-76 translate-x-0'
               : '-translate-x-full w-0 overflow-hidden border-none pointer-events-none'
           }`}
         >
@@ -441,14 +468,21 @@ export const CalendarPage = () => {
       {/* Create Event Modal */}
       <CreateEventModal
         isOpen={createModalOpen}
-        onClose={() => setCreateModalOpen(false)}
+        onClose={handleCloseCreateModal}
         initialDate={createSlotData.date}
         initialHour={createSlotData.hour}
         initialMinutes={createSlotData.minutes}
         initialEventType={createSlotData.eventType}
         initialTitle={createSlotData.title}
         initialDuration={createSlotData.durationMinutes}
-        onSchedule={scheduleMeeting}
+        onSchedule={async (payload) => {
+          const res = await scheduleMeeting(payload);
+          await refreshMeetings();
+          if (location.pathname.startsWith('/meetings/schedule') || location.pathname.startsWith('/schedule')) {
+            navigate('/calendar', { replace: true });
+          }
+          return res;
+        }}
       />
 
       {/* Event Details Popover/Modal */}

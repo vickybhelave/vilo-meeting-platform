@@ -142,22 +142,41 @@ export const calculateTileDimensions = ({
   const maxSlotW = Math.max(50, (availW - totalHGap) / maxCols);
   const maxSlotH = Math.max(50, (availH - totalVGap) / numRows);
 
-  // Compute dimensions preserving target aspect ratio (16:9), clamped to available space
+  const isMobile = containerWidth < 640;
+  const isPortrait = containerHeight > containerWidth;
+  const isMobilePortrait = isMobile && isPortrait;
+
+  let effectiveTargetRatio = targetAspectRatio;
+
+  if (isMobilePortrait) {
+    if (numRows === 1 && maxCols === 1) {
+      // 1 participant on mobile portrait: adapt ratio so tile fills 75-85% of screen height nicely
+      effectiveTargetRatio = Math.max(9 / 16, Math.min(4 / 3, maxSlotW / (maxSlotH * 0.82)));
+    } else if (numRows === 2 && maxCols === 1) {
+      // 2 vertically stacked participants: adapt ratio to fill vertical slot nicely
+      effectiveTargetRatio = Math.max(1.0, Math.min(16 / 9, maxSlotW / maxSlotH));
+    } else if (maxCols === 2) {
+      // 3-4 participants on 2 columns: square or portrait aspect ratio gives prominent face visibility
+      effectiveTargetRatio = Math.max(0.85, Math.min(1.25, maxSlotW / maxSlotH));
+    }
+  }
+
+  // Compute dimensions preserving effective aspect ratio clamped to available space
   let tileW = maxSlotW;
-  let tileH = tileW / targetAspectRatio;
+  let tileH = tileW / effectiveTargetRatio;
 
   if (tileH > maxSlotH) {
     tileH = maxSlotH;
-    tileW = tileH * targetAspectRatio;
+    tileW = tileH * effectiveTargetRatio;
   }
 
   tileW = Math.min(tileW, maxSlotW);
   tileH = Math.min(tileH, maxSlotH);
 
-  // If container is very tall and 16:9 leaves huge top/bottom gaps, adapt ratio towards 4:3
-  const widthUtilization = (tileW * maxCols + totalHGap) / availW;
-  if (widthUtilization < 0.65 && maxSlotH > tileH * 1.25) {
-    const adaptiveRatio = Math.max(4 / 3, Math.min(targetAspectRatio, maxSlotW / maxSlotH));
+  // If container is very tall and height is underutilized, adapt ratio
+  const heightUtilization = (tileH * numRows + totalVGap) / availH;
+  if (!isMobilePortrait && heightUtilization < 0.65 && maxSlotH > tileH * 1.25) {
+    const adaptiveRatio = Math.max(4 / 3, Math.min(effectiveTargetRatio, maxSlotW / maxSlotH));
     tileH = Math.min(maxSlotH, maxSlotW / adaptiveRatio);
     tileW = tileH * adaptiveRatio;
   }

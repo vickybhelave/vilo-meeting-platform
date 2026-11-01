@@ -117,9 +117,9 @@ const userSchema = new mongoose.Schema(
           default: 'availability_only',
         },
         workingHours: {
-          start: { type: String, default: '09:00' },
-          end: { type: String, default: '17:00' },
-          days: { type: [Number], default: [1, 2, 3, 4, 5] }, // 1=Mon ... 5=Fri
+          start: { type: String, default: '08:00' },
+          end: { type: String, default: '23:30' },
+          days: { type: [Number], default: [0, 1, 2, 3, 4, 5, 6] }, // 0=Sun ... 6=Sat (All 7 days enabled)
         },
         timezone: { type: String, default: 'auto' },
         defaultView: { type: String, default: 'day' },

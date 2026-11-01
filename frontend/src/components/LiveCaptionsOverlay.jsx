@@ -1,9 +1,12 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Globe, X, Type, Check, ChevronDown } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Globe, X, Type, Check, ChevronDown, Sparkles, Languages } from 'lucide-react';
+import { transliterateHindiToHinglish, containsDevanagari } from '../utils/hinglishTransliteration.js';
 
-const SUPPORTED_LANGUAGES = [
-  { code: 'en-US', label: 'English (US)', short: 'EN' },
-  { code: 'hi-IN', label: 'हिन्दी (Hindi)', short: 'HI' },
+const SUPPORTED_RECOGNITION_LANGUAGES = [
+  { code: 'en-IN', label: 'English (India)', short: 'IN', title: 'English (India)' },
+  { code: 'hi-IN', label: 'Hinglish (Hindi in Roman text)', short: 'HI', title: 'Hinglish' },
+  { code: 'mr-IN', label: 'Marathi (मराठी)', short: 'MR', title: 'Marathi' },
+  { code: 'en-US', label: 'English (US)', short: 'US', title: 'EN-US' },
 ];
 
 export const LiveCaptionsOverlay = ({
@@ -11,12 +14,22 @@ export const LiveCaptionsOverlay = ({
   onClose,
   captions = [], // [{ id, speakerName, text, language, isFinal, timestamp }]
   interimText = '',
+  latestLocalTranscript = null, // { text, speaker, timestamp }
   currentSpeaker = '',
-  selectedLanguage = 'en-US',
+  selectedLanguage = 'en-IN',
   onLanguageChange,
+  // Live Translation Props
+  liveTranslationEnabled = false,
+  translationTargetLang = 'hi',
+  translations = [],
+  translationInterim = null,
+  onToggleLiveTranslation = null,
+  onTranslationTargetChange = null,
+  supportedTranslationLanguages = [],
 }) => {
   const [fontSize, setFontSize] = useState('medium'); // 'small' | 'medium' | 'large'
   const [showLangMenu, setShowLangMenu] = useState(false);
+  const [showTranslateMenu, setShowTranslateMenu] = useState(false);
   const [activeSubtitle, setActiveSubtitle] = useState(null);
   const [previousSubtitle, setPreviousSubtitle] = useState(null);
   const [isFadedOut, setIsFadedOut] = useState(false);
@@ -24,16 +37,17 @@ export const LiveCaptionsOverlay = ({
 
   const silenceTimeoutRef = useRef(null);
   const menuRef = useRef(null);
-  const lastProcessedFinalTextRef = useRef('');
+  const translateMenuRef = useRef(null);
   const lastProcessedIdRef = useRef('');
+  const lastProcessedFinalTextRef = useRef('');
 
-  // 1. Brief confirmation pill when captions are first enabled (like Netflix / Apple TV)
+  // 1. Brief confirmation pill when captions are first enabled
   useEffect(() => {
     if (isEnabled) {
       setShowActivatedToast(true);
       const toastTimer = setTimeout(() => {
         setShowActivatedToast(false);
-      }, 2400);
+      }, 2000);
       return () => clearTimeout(toastTimer);
     } else {
       setShowActivatedToast(false);
@@ -43,13 +57,23 @@ export const LiveCaptionsOverlay = ({
     }
   }, [isEnabled]);
 
-  // 2. Synchronize speech recognition & socket captions into movie-style subtitle stream
-  useEffect(() => {
-    if (!isEnabled) return;
+  // Reset silence timer helper
+  const scheduleSilenceFade = (ms = 5000) => {
+    if (silenceTimeoutRef.current) {
+      clearTimeout(silenceTimeoutRef.current);
+    }
+    silenceTimeoutRef.current = setTimeout(() => {
+      setIsFadedOut(true);
+      setPreviousSubtitle(null);
+    }, ms);
+  };
 
-    // A) Local interim speech is currently active
+  // 2. Local Interim Speech (0ms real-time display while user is speaking)
+  useEffect(() => {
+    if (!isEnabled || liveTranslationEnabled) return;
+
     if (interimText && interimText.trim()) {
-      const cleanInterim = interimText.trim();
+      const cleanInterim = transliterateHindiToHinglish(interimText.trim());
       setIsFadedOut(false);
 
       setActiveSubtitle({
@@ -60,63 +84,132 @@ export const LiveCaptionsOverlay = ({
         timestamp: Date.now(),
       });
 
-      // Reset silence auto-fade timer
-      if (silenceTimeoutRef.current) {
-        clearTimeout(silenceTimeoutRef.current);
+      scheduleSilenceFade(6000);
+    }
+  }, [isEnabled, liveTranslationEnabled, interimText, currentSpeaker]);
+
+  // 3. Local Finalized Sentence (No waiting for network roundtrip)
+  useEffect(() => {
+    if (!isEnabled || liveTranslationEnabled || !latestLocalTranscript?.text) return;
+
+    const cleanText = transliterateHindiToHinglish(latestLocalTranscript.text.trim());
+    if (!cleanText) return;
+
+    setIsFadedOut(false);
+    setActiveSubtitle((current) => {
+      if (current && !current.isInterim && current.text !== cleanText) {
+        setPreviousSubtitle(current);
       }
-      silenceTimeoutRef.current = setTimeout(() => {
-        setIsFadedOut(true);
-      }, 6000);
+      return {
+        id: 'local_final_' + Date.now(),
+        speakerName: latestLocalTranscript.speaker || currentSpeaker || 'You',
+        text: cleanText,
+        isInterim: false,
+        timestamp: Date.now(),
+      };
+    });
+
+    scheduleSilenceFade(5000);
+  }, [isEnabled, liveTranslationEnabled, latestLocalTranscript, currentSpeaker]);
+
+  // 4. Remote participant broadcast captions (from Socket.IO stream)
+  useEffect(() => {
+    if (!isEnabled || liveTranslationEnabled || !captions || captions.length === 0) return;
+
+    const latest = captions[captions.length - 1];
+    if (!latest || !latest.text || !latest.text.trim()) return;
+
+    const cleanText = transliterateHindiToHinglish(latest.text.trim());
+
+    if (
+      latest.id === lastProcessedIdRef.current ||
+      (cleanText === lastProcessedFinalTextRef.current && Date.now() - (latest.timestamp || 0) > 8000)
+    ) {
       return;
     }
 
-    // B) Check latest broadcast caption (final or remote)
-    if (captions && captions.length > 0) {
-      const latest = captions[captions.length - 1];
-      if (!latest || !latest.text || !latest.text.trim()) return;
+    lastProcessedIdRef.current = latest.id || String(Date.now());
+    lastProcessedFinalTextRef.current = cleanText;
 
-      const cleanText = latest.text.trim();
+    setIsFadedOut(false);
 
-      // Avoid repeating the exact same finalized sentence multiple times
-      if (
-        latest.id === lastProcessedIdRef.current ||
-        (cleanText === lastProcessedFinalTextRef.current && Date.now() - (latest.timestamp || 0) > 8000)
-      ) {
-        return;
+    setActiveSubtitle((current) => {
+      if (current && !current.isInterim && current.text !== cleanText) {
+        setPreviousSubtitle(current);
       }
+      return {
+        id: latest.id || String(Date.now()),
+        speakerName: latest.speakerName || 'Speaker',
+        text: cleanText,
+        isInterim: latest.isFinal === false,
+        timestamp: latest.timestamp || Date.now(),
+      };
+    });
 
-      lastProcessedIdRef.current = latest.id || String(Date.now());
-      lastProcessedFinalTextRef.current = cleanText;
+    scheduleSilenceFade(5000);
+  }, [isEnabled, liveTranslationEnabled, captions]);
 
-      setIsFadedOut(false);
+  // 5. Live Speech Translation: Active Interim Update
+  useEffect(() => {
+    if (!isEnabled || !liveTranslationEnabled || !translationInterim) return;
 
-      setActiveSubtitle((current) => {
-        // If current was a distinct completed sentence, shift it to previousSubtitle for natural 2-line flow
-        if (current && !current.isInterim && current.text !== cleanText) {
-          setPreviousSubtitle({
-            ...current,
-          });
-        }
-        return {
-          id: latest.id || String(Date.now()),
-          speakerName: latest.speakerName || 'Speaker',
-          text: cleanText,
-          isInterim: latest.isFinal === false,
-          timestamp: latest.timestamp || Date.now(),
-        };
-      });
+    let displayText = translationInterim.translatedText || translationInterim.originalText;
+    if (!displayText || !displayText.trim()) return;
 
-      // Reset silence auto-fade timer (fade after 5 seconds of silence)
-      if (silenceTimeoutRef.current) {
-        clearTimeout(silenceTimeoutRef.current);
-      }
-      silenceTimeoutRef.current = setTimeout(() => {
-        setIsFadedOut(true);
-        // Clean previous subtitle after silence
-        setPreviousSubtitle(null);
-      }, 5000);
+    if (
+      (translationTargetLang === 'hi' || translationTargetLang.startsWith('hi')) &&
+      containsDevanagari(displayText)
+    ) {
+      displayText = transliterateHindiToHinglish(displayText);
     }
-  }, [isEnabled, interimText, captions, currentSpeaker]);
+
+    setIsFadedOut(false);
+    setActiveSubtitle({
+      id: 'trans_interim_' + (translationInterim.id || 'interim'),
+      speakerName: translationInterim.speakerName || currentSpeaker || 'Speaker',
+      text: displayText.trim(),
+      isInterim: true,
+      isTranslated: Boolean(translationInterim.translatedText),
+      targetLang: translationTargetLang,
+      timestamp: Date.now(),
+    });
+
+    scheduleSilenceFade(6000);
+  }, [isEnabled, liveTranslationEnabled, translationInterim, currentSpeaker, translationTargetLang]);
+
+  // 6. Live Speech Translation: Finalized Sentence Update
+  useEffect(() => {
+    if (!isEnabled || !liveTranslationEnabled || !translations || translations.length === 0) return;
+
+    const latest = translations[translations.length - 1];
+    if (!latest) return;
+
+    let displayText = latest.translatedText || latest.originalText;
+    if (!displayText || !displayText.trim()) return;
+
+    const tgt = latest.targetLang || translationTargetLang;
+    if ((tgt === 'hi' || tgt.startsWith('hi')) && containsDevanagari(displayText)) {
+      displayText = transliterateHindiToHinglish(displayText);
+    }
+
+    setIsFadedOut(false);
+    setActiveSubtitle((current) => {
+      if (current && !current.isInterim && current.text !== displayText) {
+        setPreviousSubtitle(current);
+      }
+      return {
+        id: latest.id || 'trans_' + Date.now(),
+        speakerName: latest.speakerName || currentSpeaker || 'Speaker',
+        text: displayText.trim(),
+        isInterim: Boolean(latest.isPending),
+        isTranslated: Boolean(latest.translatedText),
+        targetLang: tgt,
+        timestamp: latest.timestamp || Date.now(),
+      };
+    });
+
+    scheduleSilenceFade(5000);
+  }, [isEnabled, liveTranslationEnabled, translations, currentSpeaker, translationTargetLang]);
 
   // Clean up silence timer on unmount
   useEffect(() => {
@@ -127,18 +220,21 @@ export const LiveCaptionsOverlay = ({
     };
   }, []);
 
-  // Close language menu on outside click
+  // Close menus on outside click
   useEffect(() => {
     const handleOutsideClick = (e) => {
       if (menuRef.current && !menuRef.current.contains(e.target)) {
         setShowLangMenu(false);
       }
+      if (translateMenuRef.current && !translateMenuRef.current.contains(e.target)) {
+        setShowTranslateMenu(false);
+      }
     };
-    if (showLangMenu) {
+    if (showLangMenu || showTranslateMenu) {
       document.addEventListener('mousedown', handleOutsideClick);
     }
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [showLangMenu]);
+  }, [showLangMenu, showTranslateMenu]);
 
   if (!isEnabled) return null;
 
@@ -148,7 +244,14 @@ export const LiveCaptionsOverlay = ({
     large: 'text-base sm:text-lg md:text-xl',
   };
 
-  const currentLangObj = SUPPORTED_LANGUAGES.find((l) => l.code === selectedLanguage) || SUPPORTED_LANGUAGES[0];
+  const currentLangObj =
+    SUPPORTED_RECOGNITION_LANGUAGES.find((l) => l.code === selectedLanguage) || SUPPORTED_RECOGNITION_LANGUAGES[0];
+
+  const currentTargetLangObj =
+    supportedTranslationLanguages.find((l) => l.code === translationTargetLang) || {
+      name: translationTargetLang?.toUpperCase() || 'EN',
+      flag: '🌐',
+    };
 
   const hasVisibleSubtitle = !isFadedOut && activeSubtitle && activeSubtitle.text;
 
@@ -157,13 +260,17 @@ export const LiveCaptionsOverlay = ({
       className="absolute bottom-4 sm:bottom-6 md:bottom-8 left-1/2 -translate-x-1/2 z-30 w-full max-w-4xl px-4 pointer-events-none select-none flex flex-col items-center justify-end"
       aria-live="polite"
     >
-      {/* 1. Brief Activation Toast (Displays for 2.4s when user enables CC) */}
+      {/* 1. Brief Activation Toast */}
       {showActivatedToast && !hasVisibleSubtitle && (
-        <div className="pointer-events-auto mb-2 animate-fadeIn bg-black/80 backdrop-blur-md border border-white/15 px-3.5 py-1.5 rounded-full shadow-2xl flex items-center gap-2 text-xs text-slate-200">
+        <div className="pointer-events-auto mb-2 animate-fadeIn bg-black/85 backdrop-blur-md border border-white/15 px-4 py-1.5 rounded-full shadow-2xl flex items-center gap-2.5 text-xs text-slate-200">
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           <span className="font-semibold text-white">Live Subtitles Active</span>
-          <span className="text-white/40">•</span>
-          <span className="text-amber-300 font-medium">{currentLangObj.label}</span>
+          <span className="text-white/30">•</span>
+          <span className="text-amber-300 font-semibold">
+            {liveTranslationEnabled
+              ? `Translating to ${currentTargetLangObj.name} (${currentTargetLangObj.flag})`
+              : currentLangObj.label}
+          </span>
         </div>
       )}
 
@@ -174,28 +281,54 @@ export const LiveCaptionsOverlay = ({
             isFadedOut ? 'opacity-0 translate-y-2' : 'opacity-100 translate-y-0'
           }`}
         >
-          {/* Discreet Hover Control Bar (Hidden by default; appears only when mouse hovers over subtitle) */}
-          <div className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 mb-1.5 flex items-center gap-1.5 bg-black/85 backdrop-blur-md border border-white/15 px-2.5 py-1 rounded-full shadow-xl text-xs text-slate-300">
-            {/* Language Selector Dropdown Toggle */}
+          {/* Subtitle Control Bar: Quick Language Switch, Translation Toggle, Font Size & Close */}
+          <div className="mb-2 flex items-center gap-1.5 bg-black/85 backdrop-blur-md border border-white/20 px-3 py-1 rounded-full shadow-2xl text-xs text-slate-300 transition-opacity">
+            {/* Quick 1-Tap Language Toggle: हिन्दी vs English */}
+            <div className="flex items-center gap-1 bg-white/10 p-0.5 rounded-full">
+              <button
+                type="button"
+                onClick={() => onLanguageChange?.('hi-IN')}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                  selectedLanguage === 'hi-IN'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+                title="Switch subtitle speech recognition to Hinglish (Hindi in Roman letters)"
+              >
+                <span>🇮🇳 Hinglish</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onLanguageChange?.('en-IN')}
+                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                  selectedLanguage === 'en-IN' || selectedLanguage === 'en-US'
+                    ? 'bg-indigo-500 text-white shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-white/10'
+                }`}
+                title="Switch subtitle speech recognition to English"
+              >
+                <span>🌐 English</span>
+              </button>
+            </div>
+
+            {/* Recognition Language Selector Dropdown */}
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
                 onClick={() => setShowLangMenu(!showLangMenu)}
-                className="flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-white/15 text-slate-200 hover:text-white transition cursor-pointer text-[11px] font-medium"
-                title="Change subtitle language"
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-white/15 text-slate-200 hover:text-white transition cursor-pointer text-[11px]"
+                title="More recognition languages"
               >
-                <Globe className="w-3 h-3 text-amber-400" />
-                <span>{currentLangObj.short}</span>
-                <ChevronDown className="w-2.5 h-2.5 opacity-60" />
+                <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
 
-              {/* Compact Language Dropdown Menu */}
               {showLangMenu && (
-                <div className="absolute bottom-full mb-2 left-0 w-36 bg-[#1e1f20] border border-white/15 rounded-xl p-1 shadow-2xl z-50 text-xs animate-fadeIn">
+                <div className="absolute bottom-full mb-2 left-0 w-44 bg-[#1e1f20] border border-white/15 rounded-xl p-1 shadow-2xl z-50 text-xs animate-fadeIn">
                   <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-white/10 mb-1">
-                    Language
+                    Recognition Language
                   </div>
-                  {SUPPORTED_LANGUAGES.map((lang) => (
+                  {SUPPORTED_RECOGNITION_LANGUAGES.map((lang) => (
                     <button
                       key={lang.code}
                       type="button"
@@ -203,54 +336,117 @@ export const LiveCaptionsOverlay = ({
                         onLanguageChange?.(lang.code);
                         setShowLangMenu(false);
                       }}
-                      className={`w-full text-left px-2 py-1.5 rounded-lg flex items-center justify-between transition cursor-pointer text-xs ${
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition cursor-pointer text-xs ${
                         selectedLanguage === lang.code
                           ? 'bg-amber-500/20 text-amber-300 font-semibold'
                           : 'hover:bg-white/10 text-slate-300 hover:text-white'
                       }`}
                     >
                       <span>{lang.label}</span>
-                      {selectedLanguage === lang.code && <Check className="w-3 h-3 text-amber-400" />}
+                      {selectedLanguage === lang.code && <Check className="w-3.5 h-3.5 text-amber-400" />}
                     </button>
                   ))}
                 </div>
               )}
             </div>
 
-            <div className="w-[1px] h-3 bg-white/20" />
+            <div className="w-[1px] h-3.5 bg-white/20 mx-0.5" />
 
-            {/* Font Size Cycle (S / M / L) */}
+            {/* Live Translation Direct Toggle & Target Selector */}
+            {onToggleLiveTranslation && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleLiveTranslation}
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer flex items-center gap-1 ${
+                    liveTranslationEnabled
+                      ? 'bg-emerald-500 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-white/10'
+                  }`}
+                  title={liveTranslationEnabled ? 'Turn off live translation' : 'Translate speech in real time'}
+                >
+                  <Languages className="w-3 h-3" />
+                  <span>{liveTranslationEnabled ? `Translate: ${currentTargetLangObj.name}` : 'Translate'}</span>
+                </button>
+
+                {liveTranslationEnabled && supportedTranslationLanguages.length > 0 && (
+                  <div className="relative" ref={translateMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setShowTranslateMenu(!showTranslateMenu)}
+                      className="p-1 rounded-md hover:bg-white/15 text-slate-200 transition cursor-pointer"
+                      title="Select translation target language"
+                    >
+                      <ChevronDown className="w-3 h-3 opacity-70" />
+                    </button>
+
+                    {showTranslateMenu && (
+                      <div className="absolute bottom-full mb-2 right-0 w-48 max-h-56 overflow-y-auto bg-[#1e1f20] border border-white/15 rounded-xl p-1 shadow-2xl z-50 text-xs animate-fadeIn custom-scrollbar">
+                        <div className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-white/10 mb-1">
+                          Translate Into
+                        </div>
+                        {supportedTranslationLanguages.map((tl) => (
+                          <button
+                            key={tl.code}
+                            type="button"
+                            onClick={() => {
+                              onTranslationTargetChange?.(tl.code);
+                              setShowTranslateMenu(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition cursor-pointer text-xs ${
+                              translationTargetLang === tl.code
+                                ? 'bg-emerald-500/20 text-emerald-300 font-semibold'
+                                : 'hover:bg-white/10 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <span>{tl.flag}</span>
+                              <span>{tl.name}</span>
+                            </span>
+                            {translationTargetLang === tl.code && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="w-[1px] h-3.5 bg-white/20 mx-0.5" />
+
+            {/* Font Size Selector (S / M / L) */}
             <button
               type="button"
               onClick={() => {
                 const next = fontSize === 'small' ? 'medium' : fontSize === 'medium' ? 'large' : 'small';
                 setFontSize(next);
               }}
-              className="flex items-center gap-0.5 px-2 py-0.5 rounded-md hover:bg-white/15 text-slate-200 hover:text-white transition cursor-pointer text-[11px] font-medium"
+              className="flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-white/15 text-slate-200 hover:text-white transition cursor-pointer text-[11px] font-medium"
               title="Adjust subtitle size"
             >
               <Type className="w-3 h-3 text-sky-400" />
-              <span>{fontSize === 'small' ? 'Small' : fontSize === 'medium' ? 'Medium' : 'Large'}</span>
+              <span>{fontSize === 'small' ? 'S' : fontSize === 'medium' ? 'M' : 'L'}</span>
             </button>
 
-            <div className="w-[1px] h-3 bg-white/20" />
+            <div className="w-[1px] h-3.5 bg-white/20 mx-0.5" />
 
-            {/* Close / Turn Off Subtitles */}
+            {/* Close Subtitles */}
             <button
               type="button"
               onClick={onClose}
               className="p-1 rounded-md hover:bg-rose-500/20 hover:text-rose-300 text-slate-400 transition cursor-pointer"
               title="Turn off live subtitles"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Subtitle Text Pill (Hugs text cleanly without a giant boxed panel) */}
+          {/* Subtitle Text Pill (Cinema-style high contrast outline and readable typography) */}
           <div
-            className="bg-black/75 sm:bg-black/80 backdrop-blur-sm px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl sm:rounded-2xl border border-white/10 shadow-2xl text-center inline-block max-w-full"
+            className="bg-black/80 sm:bg-black/85 backdrop-blur-md px-5 sm:px-7 py-2.5 sm:py-3 rounded-2xl border border-white/15 shadow-2xl text-center inline-block max-w-full"
             style={{
-              boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.7), inset 0 1px 0 0 rgba(255, 255, 255, 0.1)',
+              boxShadow: '0 8px 32px 0 rgba(0, 0, 0, 0.75), inset 0 1px 0 0 rgba(255, 255, 255, 0.15)',
             }}
           >
             {/* Optional Previous Sentence (Dimmer line above for natural 2-line movie dialog flow) */}
@@ -270,7 +466,7 @@ export const LiveCaptionsOverlay = ({
               </p>
             )}
 
-            {/* Active Subtitle Sentence (Cinema-style high contrast outline and readable typography) */}
+            {/* Active Subtitle Sentence */}
             <p
               className={`${fontSizes[fontSize]} font-medium text-white tracking-wide leading-relaxed text-center break-words`}
               style={{
@@ -279,15 +475,21 @@ export const LiveCaptionsOverlay = ({
               }}
             >
               {activeSubtitle.speakerName && (
-                <span className="font-semibold text-amber-300 mr-2 drop-shadow-md select-none inline-block">
+                <span className="font-bold text-amber-300 mr-2 drop-shadow-md select-none inline-block">
                   [{activeSubtitle.speakerName}]
+                </span>
+              )}
+              {activeSubtitle.isTranslated && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 bg-emerald-950/70 border border-emerald-500/30 px-1.5 py-0.5 rounded mr-2 select-none align-middle">
+                  <Languages className="w-2.5 h-2.5" />
+                  <span>{activeSubtitle.targetLang?.toUpperCase() || 'TR'}</span>
                 </span>
               )}
               <span
                 className={`${
                   activeSubtitle.isInterim
                     ? 'text-slate-100 opacity-95 italic'
-                    : 'text-white opacity-100'
+                    : 'text-white opacity-100 font-medium'
                 }`}
               >
                 {activeSubtitle.text}

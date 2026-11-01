@@ -14,6 +14,8 @@ export const MeetingTopBar = ({
   canModerate = false,
   participantsCount = 1,
   onToggleParticipants,
+  onToggleHostControls,
+  hostControlsOpen = false,
   isRecording = false,
   activeBreakoutName = '',
 }) => {
@@ -46,14 +48,14 @@ export const MeetingTopBar = ({
   const firstRaised = totalRaised > 0 ? handRaisedQueue[0] : null;
 
   return (
-    <header className="px-5 sm:px-6 py-2.5 bg-[#121314] flex items-center justify-between gap-4 select-none z-30 shrink-0">
+    <header className="px-3 sm:px-6 py-2 sm:py-2.5 bg-[#121314] flex items-center justify-between gap-2 sm:gap-4 select-none z-30 shrink-0">
       {/* Left: Time | Title ⓘ (Google Meet style) */}
-      <div className="flex items-center gap-2.5 text-sm min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs sm:text-sm min-w-0">
         <span className="font-semibold text-white/90 shrink-0">
           {currentTime}
         </span>
         <span className="text-slate-600 font-normal">|</span>
-        <span className="font-medium text-white truncate max-w-[220px] sm:max-w-md">
+        <span className="font-medium text-white truncate max-w-[85px] xs:max-w-[140px] sm:max-w-md">
           {title}
         </span>
         {meetingId && meetingId !== title && (
@@ -93,13 +95,21 @@ export const MeetingTopBar = ({
           </div>
         )}
 
-        <button
-          type="button"
-          className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white transition cursor-pointer hidden sm:flex items-center justify-center"
-          title="Change layout"
-        >
-          <LayoutGrid className="w-4 h-4" />
-        </button>
+        {/* Host Controls & Security Button (4-square LayoutGrid icon - Only visible to Host / Co-Host) */}
+        {canModerate && (
+          <button
+            type="button"
+            onClick={onToggleHostControls}
+            className={`p-1.5 rounded-full transition cursor-pointer flex items-center justify-center ${
+              hostControlsOpen
+                ? 'bg-[#a8c7fa] text-[#041e49] ring-2 ring-indigo-400/40 shadow-sm'
+                : 'hover:bg-white/10 text-slate-300 hover:text-white'
+            }`}
+            title="Host Controls & Security"
+          >
+            <LayoutGrid className="w-4 h-4" />
+          </button>
+        )}
 
         {/* Hand Raised Green Pill Button with Order & Count (e.g. ✋ 1. paurnima bhelave (+2)) */}
         {totalRaised > 0 && (
@@ -115,7 +125,7 @@ export const MeetingTopBar = ({
               </div>
 
               {/* Display: 1. Name (+count) */}
-              <span className="truncate max-w-[130px] sm:max-w-[170px]">
+              <span className="truncate max-w-[60px] xs:max-w-[110px] sm:max-w-[170px]">
                 1. {firstRaised?.name}
                 {totalRaised > 1 ? ` (+${totalRaised - 1})` : ''}
               </span>
@@ -129,7 +139,7 @@ export const MeetingTopBar = ({
 
             {/* Hand Raised Queue Popover Dropdown (FIFO: #1 is at top, #2, #3...) */}
             {queueOpen && (
-              <div className="absolute top-full mt-2 right-0 z-50 w-72 sm:w-80 bg-[#1e1f20] border border-white/10 rounded-2xl shadow-2xl p-3 animate-fadeIn text-left">
+              <div className="absolute top-full mt-2 right-0 z-50 w-[calc(100vw-24px)] max-w-xs sm:w-80 bg-[#1e1f20] border border-white/10 rounded-2xl shadow-2xl p-3 animate-fadeIn text-left">
                 {/* Popover Header */}
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
                   <div className="flex items-center gap-2">

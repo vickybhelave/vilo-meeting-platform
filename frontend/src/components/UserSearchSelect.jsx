@@ -24,7 +24,16 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
     setSearchError('');
     try {
       const users = await userService.searchUsers(searchQuery.trim());
-      const userList = Array.isArray(users) ? users : [];
+      const rawList = Array.isArray(users) ? users : [];
+      // Only keep genuine logged-in users (no auto-generated @meetflow.io or guest accounts)
+      const userList = rawList.filter((u) => {
+        const uEmail = (u?.email || '').toLowerCase().trim();
+        const uUid = (u?.firebaseUid || u?.userId || '').toLowerCase().trim();
+        if (!uEmail || uEmail.endsWith('@meetflow.io') || uEmail.endsWith('@vilo.test') || uEmail.endsWith('@example.com')) return false;
+        if (uUid.startsWith('guest_') || uUid.startsWith('anon_') || uUid.startsWith('sess_') || uUid.startsWith('user-')) return false;
+        return true;
+      });
+
       if (!searchQuery.trim()) {
         setAllUsers(userList);
         setResults(userList);
@@ -33,7 +42,17 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
       }
     } catch (err) {
       console.warn('User directory search error:', err);
-      setSearchError(typeof err === 'string' ? err : err.message || 'Failed to search users. Please retry.');
+      const rawMsg = typeof err === 'string' ? err : err?.response?.data?.error || err.message || '';
+      if (
+        rawMsg.includes('ENOTFOUND') ||
+        rawMsg.includes('getaddrinfo') ||
+        rawMsg.includes('Authentication failed') ||
+        rawMsg.includes('Mongo')
+      ) {
+        setSearchError('User directory is syncing. You can type any email address directly to invite.');
+      } else {
+        setSearchError('Unable to load directory right now. You can type an email directly.');
+      }
     } finally {
       setSearching(false);
     }
@@ -66,8 +85,11 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
 
     // Instant client filter
     const localMatches = allUsers.filter((u) => {
-      const name = (u.name || '').toLowerCase();
-      const email = (u.email || '').toLowerCase();
+      const email = (u?.email || '').toLowerCase().trim();
+      const uid = (u?.firebaseUid || u?.userId || '').toLowerCase().trim();
+      if (!email || email.endsWith('@meetflow.io') || email.endsWith('@vilo.test') || email.endsWith('@example.com')) return false;
+      if (uid.startsWith('guest_') || uid.startsWith('anon_') || uid.startsWith('sess_') || uid.startsWith('user-')) return false;
+      const name = (u?.name || '').toLowerCase();
       return name.includes(q) || email.includes(q);
     });
     setResults(localMatches);
@@ -157,9 +179,9 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
             setDropdownOpen(true);
             if (allUsers.length === 0) loadDirectory(query);
           }}
-          className="flex items-center gap-2 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 bg-white dark:bg-slate-900 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-500 transition cursor-text"
+          className="flex items-center gap-2.5 border-2 border-slate-300 dark:border-slate-600 rounded-xl px-3.5 py-2.5 bg-white dark:bg-slate-900 shadow-xs hover:border-slate-400 dark:hover:border-slate-500 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-600 transition cursor-text"
         >
-          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <Search className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
           <input
             type="text"
             value={query}
@@ -180,7 +202,7 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
               }
             }}
             placeholder="Click to view all logged-in users, or type name/email..."
-            className="w-full bg-transparent text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+            className="w-full bg-transparent text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 font-medium focus:outline-none"
           />
           {query.trim() && (
             <button
@@ -235,19 +257,30 @@ export const UserSearchSelect = ({ selectedUsers = [], onSelectedChange }) => {
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
                 <span>Searching registered users...</span>
               </div>
-            ) : searchError ? (
+            ) : searchError && results.length === 0 ? (
               <div className="p-4 text-center space-y-2">
-                <p className="text-xs text-rose-500 font-medium flex items-center justify-center gap-1.5">
+                <p className="text-xs text-amber-600 dark:text-amber-400 font-medium flex items-center justify-center gap-1.5">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{searchError}</span>
                 </p>
-                <button
-                  type="button"
-                  onClick={() => loadDirectory(query)}
-                  className="px-3 py-1 rounded-lg text-xs font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-950 dark:text-rose-300 transition cursor-pointer"
-                >
-                  Retry Search
-                </button>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => loadDirectory(query)}
+                    className="px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300 transition cursor-pointer"
+                  >
+                    Retry Sync
+                  </button>
+                  {query.includes('@') && (
+                    <button
+                      type="button"
+                      onClick={handleAddRawEmail}
+                      className="px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300 transition cursor-pointer"
+                    >
+                      Invite "{query.trim()}"
+                    </button>
+                  )}
+                </div>
               </div>
             ) : results.length === 0 ? (
               <div className="p-4 text-center space-y-1.5">

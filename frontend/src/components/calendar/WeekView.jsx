@@ -112,8 +112,9 @@ export const WeekView = ({
   });
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-white dark:bg-slate-900 overflow-hidden select-none">
-      {/* 7-Day Header */}
+    <div className="flex-1 flex flex-col h-full bg-white dark:bg-slate-900 overflow-x-auto overflow-y-hidden select-none">
+      <div className="min-w-[580px] sm:min-w-full flex-1 flex flex-col h-full overflow-hidden">
+        {/* 7-Day Header */}
       <div className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 z-10">
         <div className="w-14 sm:w-16 shrink-0 text-right pr-2 sm:pr-3 py-3">
           <span className="text-[10px] font-semibold text-slate-400 dark:text-slate-500 font-mono">
@@ -299,5 +300,6 @@ export const WeekView = ({
         </div>
       </div>
     </div>
-  );
+  </div>
+);
 };

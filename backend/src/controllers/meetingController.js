@@ -25,6 +25,20 @@ import { getDbStatus } from '../config/db.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 import { GoogleGenAI, Type } from '@google/genai';
 
+export const extractRequestBaseUrl = (req) => {
+  if (!req) return (process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+  const origin = req.get('origin');
+  if (origin && !origin.includes('localhost:3000')) {
+    return origin.replace(/\/$/, '');
+  }
+  const host = req.get('host');
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+  if (host && !host.includes('localhost:5000') && !host.includes('127.0.0.1')) {
+    return `${proto}://${host}`.replace(/\/$/, '');
+  }
+  return (process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+};
+
 /**
  * @desc    Create Instant Meeting
  * @route   POST /api/meetings/instant
@@ -106,6 +120,8 @@ export const schedule = async (req, res, next) => {
       return errorResponse(res, 'Title and date/time are required', 400);
     }
 
+    const baseUrl = extractRequestBaseUrl(req);
+
     const meeting = await scheduleMeetingRecord(req.user, {
       title,
       description,
@@ -136,6 +152,7 @@ export const schedule = async (req, res, next) => {
       hasVideoMeeting,
       availabilityStatus,
       isPrivate,
+      baseUrl,
     });
 
     return successResponse(res, 'Meeting scheduled successfully', {
@@ -315,7 +332,8 @@ export const sendMeetingInvitations = async (req, res, next) => {
     }
 
     await createInvitations(meeting, invitees, req.user);
-    const emailDelivery = await sendMeetingInvitationsEmail(meeting, invitees, req.user);
+    const baseUrl = extractRequestBaseUrl(req);
+    const emailDelivery = await sendMeetingInvitationsEmail(meeting, invitees, req.user, { baseUrl });
 
     return successResponse(res, 'Invitations dispatched successfully', {
       emailDelivery,
@@ -1012,6 +1030,8 @@ export const bookCalendarSlot = async (req, res, next) => {
       return errorResponse(res, 'Target user ID and startTime are required', 400);
     }
 
+    const baseUrl = extractRequestBaseUrl(req);
+
     const meeting = await bookMeetingSlot(req.user, targetUserId, {
       title,
       description,
@@ -1023,9 +1043,10 @@ export const bookCalendarSlot = async (req, res, next) => {
       passcode,
       recurrence: recurrence || recurrenceRule,
       skipConflicts,
+      baseUrl,
     });
 
-    return successResponse(res, 'Meeting booked successfully', { meeting });
+    return successResponse(res, 'Meeting booked successfully', { meeting, emailDelivery: meeting.emailDelivery });
   } catch (error) {
     if (error.statusCode) {
       return errorResponse(res, error.message, error.statusCode, error.conflicts ? { conflicts: error.conflicts, conflictsCount: error.conflictsCount } : {});

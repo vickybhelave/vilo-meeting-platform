@@ -1,6 +1,7 @@
 import User, { inMemoryUsers } from '../models/User.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 import { getDbStatus } from '../config/db.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * @desc    Get profile
@@ -30,51 +31,63 @@ export const searchUsers = async (req, res, next) => {
     const { connected } = getDbStatus();
 
     if (connected) {
-      const conditions = [
-        {
-          $or: [
-            { 'preferences.privacy.searchVisibility': { $ne: 'private' } },
-            { 'preferences.privacy.searchVisibility': { $exists: false } },
-            { preferences: { $exists: false } },
-          ],
-        },
-      ];
+      try {
+        const conditions = [
+          {
+            $or: [
+              { 'preferences.privacy.searchVisibility': { $ne: 'private' } },
+              { 'preferences.privacy.searchVisibility': { $exists: false } },
+              { preferences: { $exists: false } },
+            ],
+          },
+          // Only return genuine registered/logged-in users (no guests or auto-generated emails)
+          { email: { $not: /@(meetflow\.io|vilo\.test|example\.com)$/i } },
+          { firebaseUid: { $not: /^(guest_|anon_|sess_|user-)/i } },
+        ];
 
-      // Only exclude self if explicitly requested
-      if (req.query.excludeSelf === 'true') {
-        if (currentUid) conditions.push({ firebaseUid: { $ne: currentUid } });
-        if (currentEmail) conditions.push({ email: { $ne: currentEmail } });
+        // Only exclude self if explicitly requested
+        if (req.query.excludeSelf === 'true') {
+          if (currentUid) conditions.push({ firebaseUid: { $ne: currentUid } });
+          if (currentEmail) conditions.push({ email: { $ne: currentEmail } });
+        }
+
+        if (rawQuery) {
+          const safeRegex = new RegExp(escapeRegex(rawQuery), 'i');
+          conditions.push({
+            $or: [
+              { name: safeRegex },
+              { email: safeRegex },
+            ],
+          });
+        }
+
+        const filter = conditions.length === 1 ? conditions[0] : { $and: conditions };
+
+        const users = await User.find(filter)
+          .select('firebaseUid name email profilePhoto status role createdAt lastLogin isOnline')
+          .sort({ lastLogin: -1, name: 1 })
+          .limit(limit)
+          .lean();
+
+        return successResponse(res, 'Registered users directory search', { users });
+      } catch (dbErr) {
+        logger.warn(`[searchUsers] MongoDB query failed (${dbErr?.message || dbErr}), falling back to in-memory directory`);
       }
-
-      if (rawQuery) {
-        const safeRegex = new RegExp(escapeRegex(rawQuery), 'i');
-        conditions.push({
-          $or: [
-            { name: safeRegex },
-            { email: safeRegex },
-          ],
-        });
-      }
-
-      const filter = conditions.length === 1 ? conditions[0] : { $and: conditions };
-
-      const users = await User.find(filter)
-        .select('firebaseUid name email profilePhoto status role createdAt lastLogin isOnline')
-        .sort({ lastLogin: -1, name: 1 })
-        .limit(limit)
-        .lean();
-
-      return successResponse(res, 'Registered users directory search', { users });
     }
 
     // In-memory fallback
-    const allUsers = Array.from(inMemoryUsers.values()).filter(
-      (u) =>
-        (req.query.excludeSelf !== 'true' ||
-          ((!currentUid || u.firebaseUid !== currentUid) &&
-           (!currentEmail || u.email?.toLowerCase().trim() !== currentEmail))) &&
-        u.preferences?.privacy?.searchVisibility !== 'private'
-    );
+    const allUsers = Array.from(inMemoryUsers.values()).filter((u) => {
+      const uEmail = (u?.email || '').toLowerCase().trim();
+      const uUid = (u?.firebaseUid || '').toLowerCase().trim();
+      if (!uEmail || uEmail.endsWith('@meetflow.io') || uEmail.endsWith('@vilo.test') || uEmail.endsWith('@example.com')) return false;
+      if (uUid.startsWith('guest_') || uUid.startsWith('anon_') || uUid.startsWith('sess_') || uUid.startsWith('user-')) return false;
+      if (u.preferences?.privacy?.searchVisibility === 'private') return false;
+      if (req.query.excludeSelf === 'true') {
+        if (currentUid && u.firebaseUid === currentUid) return false;
+        if (currentEmail && uEmail === currentEmail) return false;
+      }
+      return true;
+    });
 
     const lowerQuery = rawQuery.toLowerCase();
     const filtered = rawQuery
@@ -204,7 +217,7 @@ export const getCalendarSettings = async (req, res, next) => {
 
     const calendar = user.preferences?.calendar || {
       sharingPermission: 'availability_only',
-      workingHours: { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] },
+      workingHours: { start: '08:00', end: '23:30', days: [0, 1, 2, 3, 4, 5, 6] },
       timezone: 'auto',
       defaultView: 'day',
       firstDayOfWeek: 0,

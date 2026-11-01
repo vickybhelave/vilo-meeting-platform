@@ -49,9 +49,17 @@ export const AppRoutes = () => {
         <Route index element={<LoginPage />} />
       </Route>
 
-      {/* Direct Meeting Room Route /meet/:meetingId */}
+      {/* Protected Meeting Room Routes (Requires authenticated Google session) */}
       <Route
         path="/meet/:meetingId"
+        element={
+          <ProtectedRoute>
+            <MeetingRoomPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/meeting/:meetingId"
         element={
           <ProtectedRoute>
             <MeetingRoomPage />

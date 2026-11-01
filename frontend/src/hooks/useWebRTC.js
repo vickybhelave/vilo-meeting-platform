@@ -3,6 +3,52 @@ import { getSocket, connectSocket } from '../services/socket.js';
 import { meetingService } from '../services/meetingService.js';
 import { rtcConfiguration } from '../utils/webrtcConfig.js';
 import soundService from '../services/soundService.js';
+import { STORAGE_KEYS } from '../utils/constants.js';
+import videoEffectsService from '../services/videoEffectsService.js';
+
+// Fallback audio track (synthetic silence) to prevent WebRTC stream crashes
+const createSilentAudioTrack = () => {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
+    const ctx = new AudioContextClass();
+    const oscillator = ctx.createOscillator();
+    const dst = ctx.createMediaStreamDestination();
+    oscillator.connect(dst);
+    oscillator.start();
+    const track = dst.stream.getAudioTracks()[0];
+    if (track) {
+      track.enabled = false;
+      track._isSilent = true;
+    }
+    return track;
+  } catch {
+    return null;
+  }
+};
+
+// Fallback video track (synthetic canvas) to prevent WebRTC crashes when camera is unavailable
+const createDummyVideoTrack = () => {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#1e1f20';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    const stream = canvas.captureStream ? canvas.captureStream(10) : null;
+    const track = stream ? stream.getVideoTracks()[0] : null;
+    if (track) {
+      track.enabled = false;
+      track._isDummy = true;
+    }
+    return track;
+  } catch {
+    return null;
+  }
+};
 
 export const useWebRTC = () => {
   const [localStream, setLocalStream] = useState(null);
@@ -10,6 +56,8 @@ export const useWebRTC = () => {
   const [remoteParticipants, setRemoteParticipants] = useState(new Map());
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [isVideoMuted, setIsVideoMuted] = useState(false);
+  const [isAudioLockedByHost, setIsAudioLockedByHost] = useState(false);
+  const [isVideoLockedByHost, setIsVideoLockedByHost] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState('connecting'); // 'connecting' | 'connected' | 'reconnecting' | 'failed'
   const [permissionError, setPermissionError] = useState(null);
@@ -85,7 +133,97 @@ export const useWebRTC = () => {
   const isScreenSharingRef = useRef(false);
   const activeMeetingIdRef = useRef(null);
   const sessionIdRef = useRef(null);
+  const [currentSessionId, setCurrentSessionId] = useState(null);
+  const sessionStartTimeRef = useRef(null);
+  const [sessionStartTime, setSessionStartTime] = useState(null);
   const heartbeatTimerRef = useRef(null);
+
+  // Visual Effects & Instagram Camera Filters State
+  const [activeEffect, setActiveEffect] = useState({
+    filterId: 'none',
+    intensity: 100,
+    adjustments: {
+      brightness: 0,
+      contrast: 0,
+      saturation: 100,
+      blurRadius: 4,
+    },
+  });
+  const activeEffectRef = useRef(activeEffect);
+  useEffect(() => {
+    activeEffectRef.current = activeEffect;
+  }, [activeEffect]);
+  const rawCameraTrackRef = useRef(null);
+  const processedVideoTrackRef = useRef(null);
+
+  const roleRef = useRef(role);
+  useEffect(() => {
+    roleRef.current = role;
+  }, [role]);
+
+  const isUserHostOrCoHost = useCallback(() => {
+    const curRole = (roleRef.current || role || '').toString().toLowerCase().replace(/[-_]/g, '');
+    const userRole = (currentUserRef.current?.role || '').toString().toLowerCase().replace(/[-_]/g, '');
+    return curRole === 'host' || curRole === 'cohost' || userRole === 'host' || userRole === 'cohost';
+  }, [role]);
+
+  /**
+   * Apply Camera Filter or Visual Adjustment to local camera and active WebRTC peers
+   */
+  const applyVideoEffect = useCallback(async (effectConfig) => {
+    activeEffectRef.current = effectConfig;
+    setActiveEffect(effectConfig);
+
+    const rawTrack = rawCameraTrackRef.current || localStreamRef.current?.getVideoTracks().find((t) => !t._isViloProcessedEffect);
+    if (!rawTrack || rawTrack.readyState === 'ended') {
+      return;
+    }
+
+    const hasActive = videoEffectsService.hasActiveFilter(effectConfig);
+
+    if (!hasActive) {
+      videoEffectsService.stop();
+      processedVideoTrackRef.current = null;
+
+      // Restore raw track in localStream
+      if (localStreamRef.current) {
+        const audioTrack = localStreamRef.current.getAudioTracks()[0];
+        const newStream = new MediaStream([audioTrack, rawTrack].filter(Boolean));
+        localStreamRef.current = newStream;
+        setLocalStream(newStream);
+      }
+
+      // Restore raw track on all active peer connection senders
+      peersRef.current.forEach(async (pc) => {
+        const senders = pc.getSenders();
+        const videoSender = senders.find((s) => (s.track && s.track.kind === 'video') || (!s.track && s.kind === 'video'))
+          || pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'video')?.sender;
+        if (videoSender) {
+          try { await videoSender.replaceTrack(rawTrack); } catch (e) {}
+        }
+      });
+    } else {
+      // Start or update processing via canvas pipeline
+      const processedTrack = await videoEffectsService.startProcessing(rawTrack, effectConfig);
+      processedVideoTrackRef.current = processedTrack;
+
+      if (localStreamRef.current && processedTrack) {
+        const audioTrack = localStreamRef.current.getAudioTracks()[0];
+        const newStream = new MediaStream([audioTrack, processedTrack].filter(Boolean));
+        localStreamRef.current = newStream;
+        setLocalStream(newStream);
+      }
+
+      peersRef.current.forEach(async (pc) => {
+        const senders = pc.getSenders();
+        const videoSender = senders.find((s) => (s.track && s.track.kind === 'video') || (!s.track && s.kind === 'video'))
+          || pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'video')?.sender;
+        if (videoSender && processedTrack) {
+          try { await videoSender.replaceTrack(processedTrack); } catch (e) {}
+        }
+      });
+    }
+  }, []);
 
   /**
    * Request browser camera and microphone permissions and get real local stream
@@ -104,50 +242,70 @@ export const useWebRTC = () => {
 
       let stream = null;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: video
-            ? {
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                facingMode: 'user',
-              }
-            : false,
-          audio: audio
-            ? {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              }
-            : false,
-        });
-      } catch (initialErr) {
-        console.warn('[WebRTC] Full media access failed, trying audio/video fallback:', initialErr.message);
-        // Fallback: try audio only if video failed
-        if (video && audio) {
+        if (navigator?.mediaDevices?.getUserMedia) {
           try {
             stream = await navigator.mediaDevices.getUserMedia({
-              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-              video: false,
+              video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+              audio: audio ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
             });
-            setIsVideoMuted(true);
-          } catch (audioErr) {
-            // Try video only
-            try {
-              stream = await navigator.mediaDevices.getUserMedia({
-                video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-                audio: false,
-              });
-              setIsAudioMuted(true);
-            } catch (bothErr) {
-              stream = new MediaStream();
-              setIsAudioMuted(true);
-              setIsVideoMuted(true);
-            }
+          } catch (hdErr) {
+            console.warn('[WebRTC] HD media constraints failed, trying basic constraints:', hdErr.message);
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: Boolean(video),
+              audio: Boolean(audio) ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
+            });
           }
-        } else {
-          stream = new MediaStream();
-          setIsAudioMuted(true);
-          setIsVideoMuted(true);
+        }
+      } catch (initialErr) {
+        console.warn('[WebRTC] Combined media access failed, trying separate audio/video:', initialErr.message);
+        let audioTrack = null;
+        let videoTrack = null;
+
+        if (audio) {
+          try {
+            const aStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            audioTrack = aStream.getAudioTracks()[0];
+          } catch (aErr) {
+            console.warn('[WebRTC] Audio fallback failed:', aErr.message);
+            audioTrack = createSilentAudioTrack();
+            setIsAudioMuted(true);
+          }
+        }
+
+        if (video) {
+          try {
+            const vStream = await navigator.mediaDevices.getUserMedia({ video: true });
+            videoTrack = vStream.getVideoTracks()[0];
+          } catch (vErr) {
+            console.warn('[WebRTC] Video fallback failed:', vErr.message);
+            videoTrack = createDummyVideoTrack();
+            setIsVideoMuted(true);
+          }
+        }
+
+        const validTracks = [audioTrack, videoTrack].filter(Boolean);
+        stream = new MediaStream(validTracks);
+      }
+
+      // Save raw camera track reference
+      const acquiredVideoTrack = stream.getVideoTracks()[0];
+      if (acquiredVideoTrack && !acquiredVideoTrack._isDummy) {
+        rawCameraTrackRef.current = acquiredVideoTrack;
+
+        // If an effect was already active, apply it to newly acquired camera track
+        const currentEffect = activeEffectRef.current;
+        const hasActiveEffect = videoEffectsService.hasActiveFilter(currentEffect);
+        if (hasActiveEffect) {
+          try {
+            const processedTrack = await videoEffectsService.startProcessing(acquiredVideoTrack, currentEffect);
+            if (processedTrack) {
+              processedVideoTrackRef.current = processedTrack;
+              const audioTrack = stream.getAudioTracks()[0];
+              stream = new MediaStream([audioTrack, processedTrack].filter(Boolean));
+            }
+          } catch (fxErr) {
+            console.warn('[WebRTC] Error applying filter to newly acquired camera media:', fxErr);
+          }
         }
       }
 
@@ -202,6 +360,9 @@ export const useWebRTC = () => {
    * Stop local media tracks
    */
   const stopLocalMedia = useCallback(() => {
+    videoEffectsService.destroy();
+    processedVideoTrackRef.current = null;
+    rawCameraTrackRef.current = null;
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -225,6 +386,9 @@ export const useWebRTC = () => {
       heartbeatTimerRef.current = null;
     }
     sessionIdRef.current = null;
+    setCurrentSessionId(null);
+    sessionStartTimeRef.current = null;
+    setSessionStartTime(null);
 
     if (socketRef.current && activeMeetingId) {
       socketRef.current.emit('leave-room', { meetingId: activeMeetingId });
@@ -254,42 +418,68 @@ export const useWebRTC = () => {
   }, [leaveMeeting]);
 
   /**
-   * Toggle local microphone (mute/unmute) with hardware track acquisition if missing
+   * Toggle local microphone (mute/unmute) with resilient hardware and fallback handling
    */
   const toggleAudio = useCallback(async () => {
     try {
+      // Permission check: if host locked audio for participants and self is not host/co-host
+      if (isAudioMuted && isAudioLockedByHost && !isUserHostOrCoHost()) {
+        setModerationNotice('Host has muted participants. You cannot unmute right now.');
+        return;
+      }
+
       let stream = localStreamRef.current;
       let audioTrack = stream ? stream.getAudioTracks()[0] : null;
 
-      if (!audioTrack || audioTrack.readyState === 'ended') {
-        // Microphone track not acquired yet - prompt user and attach track
-        const newStream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        const newTrack = newStream.getAudioTracks()[0];
-        if (!newTrack) return;
-
-        if (!stream) {
-          stream = new MediaStream([newTrack]);
-          localStreamRef.current = stream;
-        } else {
-          if (audioTrack) stream.removeTrack(audioTrack);
-          stream.addTrack(newTrack);
+      if (isAudioMuted) {
+        // User wants to UNMUTE (Turn Mic ON)
+        if (!audioTrack || audioTrack.readyState === 'ended') {
+          try {
+            const newStream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
+            const newTrack = newStream.getAudioTracks()[0];
+            if (newTrack) {
+              if (!stream) {
+                stream = new MediaStream([newTrack]);
+                localStreamRef.current = stream;
+              } else {
+                if (audioTrack) stream.removeTrack(audioTrack);
+                stream.addTrack(newTrack);
+              }
+              audioTrack = newTrack;
+            }
+          } catch (micErr) {
+            console.warn('[WebRTC] Microphone hardware acquisition failed:', micErr.message);
+            if (!audioTrack) {
+              audioTrack = createSilentAudioTrack();
+              if (audioTrack) {
+                if (!stream) {
+                  stream = new MediaStream([audioTrack]);
+                  localStreamRef.current = stream;
+                } else {
+                  stream.addTrack(audioTrack);
+                }
+              }
+            }
+          }
         }
 
-        audioTrack = newTrack;
+        if (audioTrack) {
+          audioTrack.enabled = true;
+        }
 
         peersRef.current.forEach((pc) => {
           const senders = pc.getSenders();
           const audioSender = senders.find((s) => s.track && s.track.kind === 'audio');
-          if (audioSender) {
-            audioSender.replaceTrack(newTrack);
-          } else {
-            pc.addTrack(newTrack, stream);
+          if (audioSender && audioTrack) {
+            audioSender.replaceTrack(audioTrack);
+          } else if (audioTrack && stream) {
+            try { pc.addTrack(audioTrack, stream); } catch (e) {}
           }
         });
 
-        const updatedStream = new MediaStream(stream.getTracks());
+        const updatedStream = new MediaStream(stream ? stream.getTracks() : []);
         localStreamRef.current = updatedStream;
         setLocalStream(updatedStream);
         setIsAudioMuted(false);
@@ -300,83 +490,190 @@ export const useWebRTC = () => {
             audioEnabled: true,
           });
         }
-        return;
-      }
+      } else {
+        // User wants to MUTE (Turn Mic OFF)
+        if (audioTrack) {
+          audioTrack.enabled = false;
+        }
+        setIsAudioMuted(true);
 
-      const newEnabled = !audioTrack.enabled;
-      audioTrack.enabled = newEnabled;
-      setIsAudioMuted(!newEnabled);
-
-      const updatedStream = new MediaStream(stream.getTracks());
-      localStreamRef.current = updatedStream;
-      setLocalStream(updatedStream);
-
-      if (socketRef.current && socketRef.current.connected) {
-        socketRef.current.emit('toggle-audio', {
-          meetingId: activeMeetingIdRef.current || activeMeetingId,
-          audioEnabled: newEnabled,
-        });
+        if (socketRef.current && socketRef.current.connected) {
+          socketRef.current.emit('toggle-audio', {
+            meetingId: activeMeetingIdRef.current || activeMeetingId,
+            audioEnabled: false,
+          });
+        }
       }
     } catch (err) {
       console.error('[WebRTC] toggleAudio error:', err);
+      setIsAudioMuted((prev) => !prev);
     }
-  }, [activeMeetingId]);
+  }, [activeMeetingId, isAudioMuted, isAudioLockedByHost, isUserHostOrCoHost]);
 
   /**
    * Force Mute local microphone (invoked when host mutes this participant)
    */
   const forceMuteAudio = useCallback(() => {
-    if (!localStreamRef.current) return;
-    const audioTrack = localStreamRef.current.getAudioTracks()[0];
-    if (audioTrack && audioTrack.enabled) {
-      audioTrack.enabled = false;
-      setIsAudioMuted(true);
-      if (socketRef.current && socketRef.current.connected) {
-        socketRef.current.emit('toggle-audio', {
-          meetingId: activeMeetingIdRef.current || activeMeetingId,
-          audioEnabled: false,
-        });
+    if (isUserHostOrCoHost()) return;
+    if (localStreamRef.current) {
+      const audioTrack = localStreamRef.current.getAudioTracks()[0];
+      if (audioTrack) {
+        audioTrack.enabled = false;
       }
     }
-  }, [activeMeetingId]);
+    setIsAudioMuted(true);
+    if (socketRef.current && socketRef.current.connected) {
+      socketRef.current.emit('toggle-audio', {
+        meetingId: activeMeetingIdRef.current || activeMeetingId,
+        audioEnabled: false,
+      });
+    }
+  }, [activeMeetingId, isUserHostOrCoHost]);
 
   /**
-   * Toggle local camera (on/off) with hardware track acquisition if missing
+   * Force Stop local camera (invoked when host stops this participant's video)
+   */
+  const forceStopVideo = useCallback(() => {
+    if (isUserHostOrCoHost()) return;
+    if (localStreamRef.current) {
+      const videoTrack = localStreamRef.current.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.enabled = false;
+      }
+    }
+    setIsVideoMuted(true);
+    if (socketRef.current && socketRef.current.connected) {
+      socketRef.current.emit('toggle-video', {
+        meetingId: activeMeetingIdRef.current || activeMeetingId,
+        videoEnabled: false,
+      });
+    }
+  }, [activeMeetingId, isUserHostOrCoHost]);
+
+  /**
+   * Toggle local camera (on/off) with resilient hardware and fallback handling
    */
   const toggleVideo = useCallback(async () => {
     try {
+      // Permission check: if host locked video for participants and self is not host/co-host
+      if (isVideoMuted && isVideoLockedByHost && !isUserHostOrCoHost()) {
+        setModerationNotice('Host has disabled cameras for participants.');
+        return;
+      }
+
       let stream = localStreamRef.current;
       let videoTrack = stream ? stream.getVideoTracks()[0] : null;
 
-      if (!videoTrack || videoTrack.readyState === 'ended') {
-        // Camera track not acquired yet - prompt user and attach track
-        const newStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-        });
-        const newTrack = newStream.getVideoTracks()[0];
-        if (!newTrack) return;
-
-        if (!stream) {
-          stream = new MediaStream([newTrack]);
-          localStreamRef.current = stream;
-        } else {
-          if (videoTrack) stream.removeTrack(videoTrack);
-          stream.addTrack(newTrack);
+      if (isVideoMuted) {
+        // User wants to TURN CAMERA ON
+        if (!videoTrack || videoTrack.readyState === 'ended' || videoTrack._isDummy) {
+          try {
+            const newStream = await navigator.mediaDevices.getUserMedia({
+              video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+            });
+            const newTrack = newStream.getVideoTracks()[0];
+            if (newTrack) {
+              if (!stream) {
+                stream = new MediaStream([newTrack]);
+                localStreamRef.current = stream;
+              } else {
+                if (videoTrack) stream.removeTrack(videoTrack);
+                stream.addTrack(newTrack);
+              }
+              videoTrack = newTrack;
+            }
+          } catch (camErr) {
+            console.warn('[WebRTC] HD Camera failed, trying basic video:', camErr.message);
+            try {
+              const basicStream = await navigator.mediaDevices.getUserMedia({ video: true });
+              const basicTrack = basicStream.getVideoTracks()[0];
+              if (basicTrack) {
+                if (!stream) {
+                  stream = new MediaStream([basicTrack]);
+                  localStreamRef.current = stream;
+                } else {
+                  if (videoTrack) stream.removeTrack(videoTrack);
+                  stream.addTrack(basicTrack);
+                }
+                videoTrack = basicTrack;
+              }
+            } catch (basicErr) {
+              console.warn('[WebRTC] Basic camera failed:', basicErr.message);
+              let errMsg = 'Failed to access camera.';
+              if (basicErr.name === 'NotAllowedError' || basicErr.name === 'PermissionDeniedError') {
+                errMsg = 'Camera permission was denied. Please allow camera in browser site settings.';
+              } else if (basicErr.name === 'NotFoundError' || basicErr.name === 'DevicesNotFoundError') {
+                errMsg = 'No camera found on this computer.';
+              } else if (basicErr.name === 'NotReadableError' || basicErr.name === 'TrackStartError') {
+                errMsg = 'Camera is already in use by another application.';
+              }
+              setModerationNotice(errMsg);
+              setIsVideoMuted(true);
+              return;
+            }
+          }
         }
 
-        videoTrack = newTrack;
+        if (videoTrack) {
+          rawCameraTrackRef.current = videoTrack;
 
-        peersRef.current.forEach((pc) => {
-          const senders = pc.getSenders();
-          const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
-          if (videoSender) {
-            videoSender.replaceTrack(newTrack);
-          } else {
-            pc.addTrack(newTrack, stream);
+          // If effect was active, reapply filter to new camera track
+          const currentEffect = activeEffectRef.current;
+          const hasActiveEffect = videoEffectsService.hasActiveFilter(currentEffect);
+          if (hasActiveEffect) {
+            try {
+              const processedTrack = await videoEffectsService.startProcessing(videoTrack, currentEffect);
+              if (processedTrack) {
+                processedVideoTrackRef.current = processedTrack;
+                videoTrack = processedTrack;
+                const audioTrack = stream ? stream.getAudioTracks()[0] : null;
+                stream = new MediaStream([audioTrack, processedTrack].filter(Boolean));
+              }
+            } catch (fxErr) {
+              console.warn('[WebRTC] Error reapplying video filter on camera on:', fxErr);
+            }
           }
-        });
 
-        const updatedStream = new MediaStream(stream.getTracks());
+          videoTrack.enabled = true;
+        }
+
+        for (const [remoteSocketId, pc] of peersRef.current.entries()) {
+          const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+          const videoTransceiver = transceivers.find((t) => t.sender?.track?.kind === 'video' || t.receiver?.track?.kind === 'video');
+          if (videoTransceiver && videoTransceiver.direction !== 'sendrecv') {
+            videoTransceiver.direction = 'sendrecv';
+          }
+
+          const senders = pc.getSenders();
+          const videoSender = senders.find((s) => (s.track && s.track.kind === 'video') || (!s.track && s.kind === 'video'))
+            || videoTransceiver?.sender;
+
+          if (videoSender && videoTrack) {
+            try {
+              await videoSender.replaceTrack(videoTrack);
+            } catch (e) {
+              try { pc.addTrack(videoTrack, stream); } catch (err2) {}
+            }
+          } else if (videoTrack && stream) {
+            try { pc.addTrack(videoTrack, stream); } catch (e) {}
+          }
+
+          // Trigger SDP renegotiation so remote peer immediately begins receiving live video stream
+          try {
+            if (pc.signalingState === 'stable') {
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              socketRef.current?.emit('webrtc-offer', {
+                to: remoteSocketId,
+                offer,
+              });
+            }
+          } catch (offerErr) {
+            console.warn('[WebRTC] Camera toggle offer renegotiation note:', offerErr.message);
+          }
+        }
+
+        const updatedStream = new MediaStream(stream ? stream.getTracks() : []);
         localStreamRef.current = updatedStream;
         setLocalStream(updatedStream);
         setIsVideoMuted(false);
@@ -387,27 +684,36 @@ export const useWebRTC = () => {
             videoEnabled: true,
           });
         }
-        return;
-      }
+      } else {
+        // User wants to TURN CAMERA OFF
+        videoEffectsService.stop();
+        processedVideoTrackRef.current = null;
+        if (videoTrack) {
+          videoTrack.enabled = false;
+        }
 
-      const newEnabled = !videoTrack.enabled;
-      videoTrack.enabled = newEnabled;
-      setIsVideoMuted(!newEnabled);
-
-      const updatedStream = new MediaStream(stream.getTracks());
-      localStreamRef.current = updatedStream;
-      setLocalStream(updatedStream);
-
-      if (socketRef.current && socketRef.current.connected) {
-        socketRef.current.emit('toggle-video', {
-          meetingId: activeMeetingIdRef.current || activeMeetingId,
-          videoEnabled: newEnabled,
+        peersRef.current.forEach(async (pc) => {
+          const videoSender = pc.getSenders().find((s) => (s.track && s.track.kind === 'video') || (!s.track && s.kind === 'video'))
+            || pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'video')?.sender;
+          if (videoSender) {
+            try { await videoSender.replaceTrack(null); } catch (e) {}
+          }
         });
+
+        setIsVideoMuted(true);
+
+        if (socketRef.current && socketRef.current.connected) {
+          socketRef.current.emit('toggle-video', {
+            meetingId: activeMeetingIdRef.current || activeMeetingId,
+            videoEnabled: false,
+          });
+        }
       }
     } catch (err) {
       console.error('[WebRTC] toggleVideo error:', err);
+      setIsVideoMuted((prev) => !prev);
     }
-  }, [activeMeetingId]);
+  }, [activeMeetingId, isVideoMuted, isVideoLockedByHost, isUserHostOrCoHost]);
 
   /**
    * Helper: Create Peer Connection for a specific remote socket
@@ -420,11 +726,27 @@ export const useWebRTC = () => {
     const pc = new RTCPeerConnection(rtcConfiguration);
     peersRef.current.set(remoteSocketId, pc);
 
-    // Add local media tracks to peer connection
+    // 1. Add local media tracks to peer connection FIRST
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => {
-        pc.addTrack(track, localStreamRef.current);
+        try {
+          pc.addTrack(track, localStreamRef.current);
+        } catch (e) {
+          console.warn('[WebRTC] addTrack initial error:', e);
+        }
       });
+    }
+
+    // 2. Ensure audio and video transceivers exist so SDP offers/answers always include bidirectional m-lines
+    const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
+    const hasAudio = transceivers.some((t) => t.sender?.track?.kind === 'audio' || t.receiver?.track?.kind === 'audio');
+    const hasVideo = transceivers.some((t) => t.sender?.track?.kind === 'video' || t.receiver?.track?.kind === 'video');
+
+    if (!hasAudio) {
+      try { pc.addTransceiver('audio', { direction: 'sendrecv' }); } catch (e) {}
+    }
+    if (!hasVideo) {
+      try { pc.addTransceiver('video', { direction: 'sendrecv' }); } catch (e) {}
     }
 
     // ICE Candidate handler
@@ -439,11 +761,6 @@ export const useWebRTC = () => {
 
     // Remote Track handler
     pc.ontrack = (event) => {
-      let remoteStream = event.streams && event.streams[0];
-      if (!remoteStream) {
-        remoteStream = new MediaStream([event.track]);
-      }
-
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
         const existing = next.get(remoteSocketId) || {
@@ -454,17 +771,22 @@ export const useWebRTC = () => {
           isScreenSharing: false,
         };
 
-        if (existing.stream && existing.stream !== remoteStream) {
-          if (!existing.stream.getTracks().some((t) => t.id === event.track.id)) {
-            existing.stream.addTrack(event.track);
-          }
-          remoteStream = existing.stream;
+        // Combine all receiver tracks from this peer connection
+        const allTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+        if (!allTracks.some((t) => t.id === event.track.id)) {
+          allTracks.push(event.track);
         }
+
+        const streamToUse = new MediaStream(allTracks);
+        const hasVideo = allTracks.some((t) => t.kind === 'video' && t.readyState !== 'ended');
+        const hasAudio = allTracks.some((t) => t.kind === 'audio' && t.readyState !== 'ended');
 
         next.set(remoteSocketId, {
           ...existing,
-          stream: remoteStream,
-          user: remoteUser || existing.user,
+          stream: streamToUse,
+          videoEnabled: hasVideo || existing.videoEnabled,
+          audioEnabled: hasAudio || existing.audioEnabled,
+          user: existing.user && Object.keys(existing.user).length > 0 ? existing.user : (remoteUser || existing.user),
         });
         return next;
       });
@@ -492,7 +814,7 @@ export const useWebRTC = () => {
   const startScreenShare = useCallback(async () => {
     try {
       if (isScreenSharingRef.current) return;
-      if (!screenShareAllowed && role !== 'host' && role !== 'co-host') {
+      if (!screenShareAllowed && !isUserHostOrCoHost()) {
         alert('The host has disabled participant screen sharing for this meeting.');
         return;
       }
@@ -549,14 +871,17 @@ export const useWebRTC = () => {
       screenStreamRef.current = null;
     }
 
-    // Revert video sender track back to camera track
-    const cameraVideoTrack = localStreamRef.current?.getVideoTracks()[0];
-    if (cameraVideoTrack) {
+    // Revert video sender track back to camera track or active processed effect track
+    const activeVideoTrack = (processedVideoTrackRef.current && processedVideoTrackRef.current.readyState !== 'ended')
+      ? processedVideoTrackRef.current
+      : (rawCameraTrackRef.current || localStreamRef.current?.getVideoTracks()[0]);
+    if (activeVideoTrack) {
       peersRef.current.forEach((pc) => {
         const senders = pc.getSenders();
-        const videoSender = senders.find((s) => s.track && s.track.kind === 'video');
+        const videoSender = senders.find((s) => (s.track && s.track.kind === 'video') || (!s.track && s.kind === 'video'))
+          || pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'video')?.sender;
         if (videoSender) {
-          videoSender.replaceTrack(cameraVideoTrack);
+          videoSender.replaceTrack(activeVideoTrack);
         }
       });
     }
@@ -601,16 +926,16 @@ export const useWebRTC = () => {
   }, [activeMeetingId]);
 
   /**
-   * Send floating reaction (supports single emoji reaction and double-tap burst)
+   * Send floating reaction (single reaction - burst disabled)
    */
-  const sendReaction = useCallback((reaction, isBurst = false, burstCount = 12) => {
+  const sendReaction = useCallback((reaction) => {
     if (socketRef.current) {
       socketRef.current.emit('send-reaction', {
         meetingId: activeMeetingId,
         reaction,
         emoji: reaction,
-        isBurst: Boolean(isBurst),
-        burstCount: isBurst ? burstCount : 1,
+        isBurst: false,
+        burstCount: 1,
       });
     }
   }, [activeMeetingId]);
@@ -622,8 +947,7 @@ export const useWebRTC = () => {
     if (!socketRef.current || !text?.trim()) return;
 
     // Client-side permission guard: non-host cannot send when chat is disabled
-    const isHost = role === 'HOST' || role === 'host';
-    if (!chatAllowed && !isHost) {
+    if (!chatAllowed && !isUserHostOrCoHost()) {
       setModerationNotice('Chat has been disabled by the host.');
       return;
     }
@@ -655,9 +979,24 @@ export const useWebRTC = () => {
    * Join live meeting session: connects socket and hooks up WebRTC signaling
    */
   const joinMeetingRoom = useCallback(async (meetingId, userProfile) => {
+    // Generate fresh participant session ID for this join/rejoin attempt
+    const freshSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
+    sessionIdRef.current = freshSessionId;
+    setCurrentSessionId(freshSessionId);
+    sessionStartTimeRef.current = null;
+    setSessionStartTime(null);
+
     activeMeetingIdRef.current = meetingId;
     setActiveMeetingId(meetingId);
-    currentUserRef.current = userProfile;
+    const enrichedProfile = {
+      ...userProfile,
+      sessionId: freshSessionId,
+    };
+    currentUserRef.current = enrichedProfile;
+    if (userProfile?.role) {
+      setRole(userProfile.role);
+      roleRef.current = userProfile.role;
+    }
 
     const socket = connectSocket();
     socketRef.current = socket;
@@ -671,6 +1010,7 @@ export const useWebRTC = () => {
     socket.removeAllListeners('admitted-to-meeting');
     socket.removeAllListeners('rejected-from-meeting');
     socket.removeAllListeners('meeting-locked-error');
+    socket.removeAllListeners('meeting-error');
     socket.removeAllListeners('user-joined');
     socket.removeAllListeners('participant:joined');
     socket.removeAllListeners('webrtc-offer');
@@ -708,10 +1048,34 @@ export const useWebRTC = () => {
 
     socket.on('connect', () => {
       setConnectionStatus('connected');
+      if (activeMeetingIdRef.current && currentUserRef.current) {
+        console.log('[WebRTC] Socket reconnected! Starting fresh session and rejoining room:', activeMeetingIdRef.current);
+        const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) : null;
+        // Generate fresh participant session ID on reconnect/rejoin
+        const freshRejoinSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
+        sessionIdRef.current = freshRejoinSessionId;
+        setCurrentSessionId(freshRejoinSessionId);
+        sessionStartTimeRef.current = null;
+        setSessionStartTime(null);
+
+        const updatedProfile = {
+          ...currentUserRef.current,
+          sessionId: freshRejoinSessionId,
+        };
+        currentUserRef.current = updatedProfile;
+
+        socket.emit('join-room', {
+          meetingId: activeMeetingIdRef.current,
+          user: updatedProfile,
+          token,
+        });
+      }
     });
 
     socket.on('disconnect', () => {
       setConnectionStatus('reconnecting');
+      sessionStartTimeRef.current = null;
+      setSessionStartTime(null);
     });
 
     // 1. Waiting room notification
@@ -721,29 +1085,62 @@ export const useWebRTC = () => {
       setConnectionStatus('connecting');
     });
 
+    // Meeting errors & authentication rejection handler
+    socket.on('meeting-error', ({ code, message, error }) => {
+      const errMsg = message || error || 'Failed to join meeting.';
+      setConnectionStatus('error');
+      setPermissionError(errMsg);
+
+      if (code === 'AUTH_REQUIRED' || code === 'AUTH_INVALID') {
+        const fullPath = window.location.pathname + window.location.search;
+        try {
+          sessionStorage.setItem('vilo_redirect_url', fullPath);
+        } catch (e) {}
+        window.location.href = `/login?redirect=${encodeURIComponent(fullPath)}`;
+      }
+    });
+
     // 2. Waiting list update for Host & Co-Hosts
     socket.on('waiting-list-update', ({ waitingParticipants: list }) => {
       setWaitingParticipants(list || []);
     });
 
-    // 3. Admitted to Meeting (from waiting room or direct join)
-    socket.on('admitted-to-meeting', async ({ role: authoritativeRole, isLocked, screenShareAllowed: ssAllowed, chatAllowed: chatPerm, participants, sessionId, heartbeatIntervalMs }) => {
+    // 3. Admitted to Meeting (from waiting room or direct join/rejoin)
+    socket.on('admitted-to-meeting', async ({ role: authoritativeRole, isLocked, screenShareAllowed: ssAllowed, chatAllowed: chatPerm, audioLocked, videoLocked, participants, sessionId: admittedSessionId, heartbeatIntervalMs }) => {
       setInWaitingRoom(false);
       setWaitingRoomMessage('');
-      setRole(authoritativeRole || 'attendee');
+      if (authoritativeRole) {
+        setRole(authoritativeRole);
+        roleRef.current = authoritativeRole;
+      }
       setIsMeetingLocked(Boolean(isLocked));
       setScreenShareAllowed(ssAllowed !== false);
       setChatAllowed(chatPerm !== false);
+      if (!isUserHostOrCoHost()) {
+        if (audioLocked) {
+          setIsAudioLockedByHost(true);
+          forceMuteAudio();
+        }
+        if (videoLocked) {
+          setIsVideoLockedByHost(true);
+          forceStopVideo();
+        }
+      }
       setConnectionStatus('connected');
       setSessionExpiredMessage(null);
 
-      // Play meeting start sound
-      const startEvtId = `start_${activeMeetingIdRef.current || meetingId}_${sessionId || 'init'}`;
-      soundService.playMeetingStartSound(startEvtId);
+      // Successfully admitted to live meeting! Start a fresh session timer at 00:00 immediately
+      const activeSessionId = admittedSessionId || sessionIdRef.current || ('sess_' + Date.now());
+      sessionIdRef.current = activeSessionId;
+      setCurrentSessionId(activeSessionId);
 
-      if (sessionId) {
-        sessionIdRef.current = sessionId;
-      }
+      const sessionJoinTs = Date.now();
+      sessionStartTimeRef.current = sessionJoinTs;
+      setSessionStartTime(sessionJoinTs);
+
+      // Play meeting start sound
+      const startEvtId = `start_${activeMeetingIdRef.current || meetingId}_${activeSessionId}`;
+      soundService.playMeetingStartSound(startEvtId);
 
       // Start periodic heartbeat presence ping to backend
       const intervalMs = heartbeatIntervalMs || 10000;
@@ -762,30 +1159,27 @@ export const useWebRTC = () => {
       // Request chat history
       socket.emit('get-chat-history', { meetingId });
 
-      // Connect with existing participants (strictly excluding self and stale duplicates)
-      const myUserId = currentUserRef.current?.userId;
+      // Connect with existing participants (excluding self)
       for (const p of participants || []) {
         const { socketId, user } = p;
         if (!socketId || socketId === socket.id) continue;
-        if (myUserId && user?.userId === myUserId) continue;
 
         setRemoteParticipants((prev) => {
           const next = new Map(prev);
-          // Clean up any stale participant entry with the SAME userId under an older socket
-          if (user?.userId) {
-            for (const [sId, existingP] of prev.entries()) {
-              if (existingP.user?.userId === user.userId && sId !== socketId) {
-                next.delete(sId);
-                if (peersRef.current.has(sId)) {
-                  try { peersRef.current.get(sId).close(); } catch (e) {}
-                  peersRef.current.delete(sId);
-                }
-              }
+          const existing = next.get(socketId);
+          let stream = existing?.stream;
+          const pc = peersRef.current.get(socketId);
+          if (pc) {
+            const remoteTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+            if (remoteTracks.length > 0) {
+              stream = new MediaStream(remoteTracks);
             }
           }
           next.set(socketId, {
+            ...existing,
             socketId,
-            user,
+            user: user || existing?.user,
+            stream: stream || existing?.stream || null,
             audioEnabled: user?.audioEnabled !== false,
             videoEnabled: user?.videoEnabled !== false,
             isScreenSharing: Boolean(user?.isScreenSharing),
@@ -826,8 +1220,6 @@ export const useWebRTC = () => {
     // 6. Another user joined room
     const handleParticipantJoined = ({ socketId, user, eventId, participantName }) => {
       if (!socketId || socket.id === socketId) return;
-      const myUserId = currentUserRef.current?.userId;
-      if (myUserId && user?.userId === myUserId) return;
 
       const evtKey = eventId || `join_${socketId}_${user?.userId || ''}`;
       if (isEventProcessed(evtKey)) return;
@@ -848,24 +1240,23 @@ export const useWebRTC = () => {
 
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
-        // Clean up any stale participant entry with the SAME userId under an older socket
-        if (user?.userId) {
-          for (const [sId, existingP] of prev.entries()) {
-            if (existingP.user?.userId === user.userId && sId !== socketId) {
-              next.delete(sId);
-              if (peersRef.current.has(sId)) {
-                try { peersRef.current.get(sId).close(); } catch (e) {}
-                peersRef.current.delete(sId);
-              }
-            }
+        const existing = next.get(socketId);
+        let stream = existing?.stream;
+        const pc = peersRef.current.get(socketId);
+        if (pc) {
+          const remoteTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+          if (remoteTracks.length > 0) {
+            stream = new MediaStream(remoteTracks);
           }
         }
         next.set(socketId, {
+          ...existing,
           socketId,
-          user,
+          user: user || existing?.user,
+          stream: stream || existing?.stream || null,
           audioEnabled: user?.audioEnabled !== false,
           videoEnabled: user?.videoEnabled !== false,
-          isScreenSharing: false,
+          isScreenSharing: Boolean(user?.isScreenSharing || existing?.isScreenSharing),
         });
         return next;
       });
@@ -881,10 +1272,22 @@ export const useWebRTC = () => {
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
 
+        // Attach local tracks to the answer senders if needed
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach((track) => {
+            const senders = pc.getSenders();
+            const sender = senders.find((s) => (s.track && s.track.kind === track.kind) || (!s.track && s.kind === track.kind))
+              || pc.getTransceivers().find((t) => t.receiver?.track?.kind === track.kind)?.sender;
+            if (sender && !sender.track) {
+              try { sender.replaceTrack(track); } catch (e) {}
+            }
+          });
+        }
+
         if (candidateQueuesRef.current.has(from)) {
           const queue = candidateQueuesRef.current.get(from);
           for (const cand of queue) {
-            await pc.addIceCandidate(new RTCIceCandidate(cand));
+            try { await pc.addIceCandidate(new RTCIceCandidate(cand)); } catch (e) {}
           }
           candidateQueuesRef.current.delete(from);
         }
@@ -896,6 +1299,27 @@ export const useWebRTC = () => {
           to: from,
           answer,
         });
+
+        // Ensure newly arrived remote tracks are in remoteParticipants state
+        const remoteTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+        if (remoteTracks.length > 0) {
+          const hasVideo = remoteTracks.some((t) => t.kind === 'video' && t.readyState !== 'ended');
+          const hasAudio = remoteTracks.some((t) => t.kind === 'audio' && t.readyState !== 'ended');
+          const newStream = new MediaStream(remoteTracks);
+          setRemoteParticipants((prev) => {
+            const next = new Map(prev);
+            const p = next.get(from);
+            if (p) {
+              next.set(from, {
+                ...p,
+                stream: newStream,
+                videoEnabled: hasVideo || p.videoEnabled,
+                audioEnabled: hasAudio || p.audioEnabled,
+              });
+            }
+            return next;
+          });
+        }
       } catch (err) {
         console.error('[WebRTC] Error handling offer:', err);
       }
@@ -913,6 +1337,27 @@ export const useWebRTC = () => {
               await pc.addIceCandidate(new RTCIceCandidate(cand));
             }
             candidateQueuesRef.current.delete(from);
+          }
+
+          // Ensure remote stream is synced into remoteParticipants
+          const remoteTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+          if (remoteTracks.length > 0) {
+            const hasVideo = remoteTracks.some((t) => t.kind === 'video' && t.readyState !== 'ended');
+            const hasAudio = remoteTracks.some((t) => t.kind === 'audio' && t.readyState !== 'ended');
+            const newStream = new MediaStream(remoteTracks);
+            setRemoteParticipants((prev) => {
+              const next = new Map(prev);
+              const p = next.get(from);
+              if (p) {
+                next.set(from, {
+                  ...p,
+                  stream: newStream,
+                  videoEnabled: hasVideo || p.videoEnabled,
+                  audioEnabled: hasAudio || p.audioEnabled,
+                });
+              }
+              return next;
+            });
           }
         } catch (err) {
           console.error('[WebRTC] Error setting remote answer:', err);
@@ -953,7 +1398,19 @@ export const useWebRTC = () => {
         const next = new Map(prev);
         const participant = next.get(socketId);
         if (participant) {
-          next.set(socketId, { ...participant, videoEnabled });
+          let stream = participant.stream;
+          const pc = peersRef.current.get(socketId);
+          if (pc) {
+            const remoteTracks = pc.getReceivers().map((r) => r.track).filter(Boolean);
+            if (remoteTracks.length > 0) {
+              stream = new MediaStream(remoteTracks);
+            }
+          }
+          next.set(socketId, {
+            ...participant,
+            videoEnabled,
+            stream: stream || participant.stream,
+          });
         }
         return next;
       });
@@ -1111,18 +1568,45 @@ export const useWebRTC = () => {
       leaveMeeting();
     });
 
-    socket.on('force-mute', () => {
+    socket.on('force-mute', (payload = {}) => {
+      if (isUserHostOrCoHost()) {
+        console.log('[WebRTC] Ignored force-mute: User is host/co-host');
+        return;
+      }
+      setIsAudioLockedByHost(payload?.locked !== false);
+      setModerationNotice('The host has muted your microphone.');
       forceMuteAudio();
     });
 
+    socket.on('allow-unmute', () => {
+      setIsAudioLockedByHost(false);
+      setModerationNotice('The host has allowed participants to unmute.');
+    });
+
+    socket.on('force-stop-video', (payload = {}) => {
+      if (isUserHostOrCoHost()) {
+        console.log('[WebRTC] Ignored force-stop-video: User is host/co-host');
+        return;
+      }
+      setIsVideoLockedByHost(payload?.locked !== false);
+      setModerationNotice('The host has turned off your camera.');
+      forceStopVideo();
+    });
+
+    socket.on('allow-camera', () => {
+      setIsVideoLockedByHost(false);
+      setModerationNotice('The host has allowed participants to turn on cameras.');
+    });
+
     socket.on('force-disconnect', ({ message }) => {
+      soundService.playMeetingEndedSound('force_disconnect_' + Date.now(), true);
       setModerationNotice(message || 'You were removed from the meeting by the host.');
       setRemovedFromMeeting(true);
       leaveMeeting();
     });
 
     socket.on('meeting-ended-by-host', () => {
-      soundService.playMeetingEndedSound('meeting_ended_' + (activeMeetingIdRef.current || meetingId));
+      soundService.playMeetingEndedSound('meeting_ended_' + (activeMeetingIdRef.current || meetingId), true);
       setModerationNotice('The meeting has been ended for everyone by the host.');
       setMeetingEndedByHost(true);
       setTimeout(() => {
@@ -1133,6 +1617,7 @@ export const useWebRTC = () => {
     socket.on('role-changed', ({ socketId, targetUserId, newRole }) => {
       if (socket.id === socketId) {
         setRole(newRole);
+        roleRef.current = newRole;
       }
       setRemoteParticipants((prev) => {
         const next = new Map(prev);
@@ -1158,7 +1643,7 @@ export const useWebRTC = () => {
 
     socket.on('screen-share-permission-changed', ({ allowed }) => {
       setScreenShareAllowed(allowed);
-      if (!allowed && isScreenSharingRef.current && role !== 'HOST' && role !== 'CO_HOST' && role !== 'host' && role !== 'co-host') {
+      if (!allowed && isScreenSharingRef.current && !isUserHostOrCoHost()) {
         stopScreenShare();
       }
     });
@@ -1187,7 +1672,8 @@ export const useWebRTC = () => {
       const pName = participantName || user?.name || existing?.user?.name || 'A participant';
       const evtId = eventId || `leave_${socketId}_${Date.now()}`;
 
-      // Departure does not play participant joined sound (silent)
+      // Play meeting-ended sound for all participants when any participant leaves / cuts call
+      soundService.playMeetingEndedSound(evtId, true);
 
       // Show activity notification toast
       addActivityToast({
@@ -1330,16 +1816,19 @@ export const useWebRTC = () => {
       setTimeout(() => setBreakoutAnnouncement(null), 8000);
     });
 
-    // Emit join-room
+    // Emit join-room with genuine authenticated Google token
+    const authToken = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) : null;
     socket.emit('join-room', {
       meetingId,
+      token: authToken,
       user: {
         ...userProfile,
-        audioEnabled: !isAudioMuted,
-        videoEnabled: !isVideoMuted,
+        token: authToken,
+        audioEnabled: typeof userProfile?.audioEnabled === 'boolean' ? userProfile.audioEnabled : !isAudioMuted,
+        videoEnabled: typeof userProfile?.videoEnabled === 'boolean' ? userProfile.videoEnabled : !isVideoMuted,
       },
     });
-  }, [createPeerConnection, isAudioMuted, isVideoMuted, forceMuteAudio, stopScreenShare]);
+  }, [createPeerConnection, isAudioMuted, isVideoMuted, forceMuteAudio, forceStopVideo, stopScreenShare, isUserHostOrCoHost]);
 
 
   /**
@@ -1383,6 +1872,39 @@ export const useWebRTC = () => {
   const muteAll = useCallback(() => {
     if (socketRef.current && activeMeetingId) {
       socketRef.current.emit('mute-all-participants', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const allowUnmute = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('allow-unmute', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const stopParticipantVideo = useCallback((targetSocketId) => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('stop-participant-video', {
+        meetingId: activeMeetingId,
+        targetSocketId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const stopAllCameras = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('stop-all-cameras', {
+        meetingId: activeMeetingId,
+      });
+    }
+  }, [activeMeetingId]);
+
+  const allowCamera = useCallback(() => {
+    if (socketRef.current && activeMeetingId) {
+      socketRef.current.emit('allow-camera', {
         meetingId: activeMeetingId,
       });
     }
@@ -1490,6 +2012,35 @@ export const useWebRTC = () => {
     };
   }, []);
 
+  const rejoinMeetingRoom = useCallback(async () => {
+    const targetRoomId = activeMeetingIdRef.current;
+    const profile = currentUserRef.current;
+    if (!targetRoomId || !profile) return;
+
+    const freshSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
+    sessionIdRef.current = freshSessionId;
+    setCurrentSessionId(freshSessionId);
+    sessionStartTimeRef.current = null;
+    setSessionStartTime(null);
+
+    const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) : null;
+    const updatedProfile = {
+      ...profile,
+      sessionId: freshSessionId,
+    };
+    currentUserRef.current = updatedProfile;
+
+    const socket = socketRef.current || connectSocket();
+    socketRef.current = socket;
+    setConnectionStatus('connecting');
+
+    socket.emit('join-room', {
+      meetingId: targetRoomId,
+      user: updatedProfile,
+      token,
+    });
+  }, []);
+
   return {
     localStream,
     screenStream,
@@ -1498,6 +2049,14 @@ export const useWebRTC = () => {
     isVideoMuted,
     isScreenSharing,
     connectionStatus,
+    sessionStartTime,
+    currentSessionId,
+    rejoinMeetingRoom,
+    resetSessionTimer: () => {
+      const now = Date.now();
+      sessionStartTimeRef.current = now;
+      setSessionStartTime(now);
+    },
     permissionError,
     role,
     inWaitingRoom,
@@ -1536,6 +2095,12 @@ export const useWebRTC = () => {
     admitAll,
     muteParticipant,
     muteAll,
+    stopParticipantVideo,
+    stopAllCameras,
+    allowUnmute,
+    allowCamera,
+    isAudioLockedByHost,
+    isVideoLockedByHost,
     removeParticipant,
     assignCoHost,
     removeCoHost,
@@ -1579,11 +2144,12 @@ export const useWebRTC = () => {
     // Phase 6: Live Captions
     liveCaptions,
     sendLiveCaption: (text, language, isFinal = true) => {
-      if (socketRef.current && activeMeetingId && text?.trim()) {
+      const mid = activeMeetingIdRef.current || activeMeetingId;
+      if (socketRef.current && mid && text?.trim()) {
         socketRef.current.emit('caption:send', {
-          meetingId: activeMeetingId,
+          meetingId: mid,
           text: text.trim(),
-          language: language || 'en-US',
+          language: language || 'hi-IN',
           speakerName: currentUserRef.current?.name || 'Participant',
           isFinal: Boolean(isFinal),
         });
@@ -1631,6 +2197,9 @@ export const useWebRTC = () => {
         socketRef.current.emit('breakout:broadcast-message', { meetingId: activeMeetingId, message });
       }
     },
+    // Visual Effects & Virtual Backgrounds
+    activeEffect,
+    applyVideoEffect,
     socket: socketRef.current,
     socketRef,
     localSocketId: socketRef.current?.id,

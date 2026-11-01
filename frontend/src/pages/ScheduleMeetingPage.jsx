@@ -49,21 +49,73 @@ const COMMON_TIMEZONES = [
   { value: 'Australia/Sydney', label: 'Australian Eastern Time (AET) - Australia/Sydney' },
 ];
 
+const getTodayLocalDate = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
+
+const getInitialMeetingDateTime = () => {
+  const now = new Date();
+  const m = now.getMinutes();
+  // Round up to the next upcoming half-hour block (:00 or :30)
+  // e.g. 14:40 -> 15:00, 09:22 -> 09:30, 09:00 -> 09:30, 09:30 -> 10:00
+  const addMinutes = m < 30 ? (30 - m) : (60 - m);
+  const target = new Date(now.getTime() + addMinutes * 60000);
+  target.setSeconds(0, 0);
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const dateStr = `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}`;
+  const timeStr = `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  return { date: dateStr, time: timeStr };
+};
+
+const formatTimeStringTo12Hour = (timeStr) => {
+  if (!timeStr) return '';
+  const [hStr, mStr] = timeStr.split(':');
+  let h = parseInt(hStr, 10);
+  const m = mStr !== undefined ? String(mStr).padStart(2, '0') : '00';
+  if (isNaN(h)) return timeStr;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(h)}:${m} ${ampm}`;
+};
+
+const TIME_SLOTS = (() => {
+  const slots = [];
+  for (let h = 0; h < 24; h++) {
+    for (let m = 0; m < 60; m += 15) {
+      const pad = (n) => String(n).padStart(2, '0');
+      const val = `${pad(h)}:${pad(m)}`;
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      const h12 = h % 12 || 12;
+      const label = `${pad(h12)}:${pad(m)} ${ampm}`;
+      slots.push({ value: val, label });
+    }
+  }
+  return slots;
+})();
+
 export const ScheduleMeetingPage = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { scheduleMeeting } = useMeetings();
 
-  // Form states
+  // Form states initialized to today's date & next upcoming :00 or :30 time slot
+  const initialTiming = useMemo(() => getInitialMeetingDateTime(), []);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
+  const [date, setDate] = useState(() => initialTiming.date);
+  const [startTime, setStartTime] = useState(() => initialTiming.time);
+  const [endTime, setEndTime] = useState(() => {
+    const [hours, mins] = initialTiming.time.split(':').map(Number);
+    const totalMins = hours * 60 + mins + 45;
+    const endH = Math.floor(totalMins / 60) % 24;
+    const endM = totalMins % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(endH)}:${pad(endM)}`;
   });
-  const [startTime, setStartTime] = useState('10:00');
-  const [endTime, setEndTime] = useState('10:45');
   const [durationMinutes, setDurationMinutes] = useState(45);
   const [timeZone, setTimeZone] = useState(() => {
     try {
@@ -218,10 +270,13 @@ export const ScheduleMeetingPage = () => {
     setSelectedInvitees([]);
     setCreatedMeeting(null);
     setFormError('');
+    const fresh = getInitialMeetingDateTime();
+    setDate(fresh.date);
+    setStartTime(fresh.time);
   };
 
   return (
-    <div className="max-w-4xl mx-auto pb-16 space-y-6 font-sans">
+    <div className="w-full pb-16 space-y-6 font-sans">
       {/* Top Breadcrumb & Calendar Navigation */}
       <div className="flex items-center justify-between pb-1">
         <button
@@ -336,10 +391,10 @@ export const ScheduleMeetingPage = () => {
                   <input
                     type="date"
                     required
-                    min={new Date().toISOString().split('T')[0]}
+                    min={getTodayLocalDate()}
                     value={date}
                     onChange={(e) => {
-                      const todayStr = new Date().toISOString().split('T')[0];
+                      const todayStr = getTodayLocalDate();
                       if (e.target.value < todayStr) {
                         setFormError('You cannot schedule a meeting in the past. Please select a future date and time.');
                         setDate(todayStr);
@@ -348,33 +403,67 @@ export const ScheduleMeetingPage = () => {
                         setFormError('');
                       }
                     }}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    Start Time *
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 flex items-center justify-between">
+                    <span>Start Time *</span>
+                    <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold">
+                      {formatTimeStringTo12Hour(startTime)}
+                    </span>
                   </label>
-                  <input
-                    type="time"
-                    required
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                  />
+                  <div className="relative">
+                    <select
+                      required
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                    >
+                      {!TIME_SLOTS.some((s) => s.value === startTime) && (
+                        <option value={startTime}>{formatTimeStringTo12Hour(startTime)}</option>
+                      )}
+                      {TIME_SLOTS.map((slot) => (
+                        <option key={slot.value} value={slot.value}>
+                          {slot.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                    End Time (Auto)
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5 flex items-center justify-between">
+                    <span>End Time (Auto)</span>
+                    <span className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold bg-indigo-50 dark:bg-indigo-950/70 px-1.5 py-0.5 rounded-md">
+                      +{durationMinutes} mins
+                    </span>
                   </label>
-                  <input
-                    type="time"
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                  />
+                  <div className="relative">
+                    <select
+                      value={endTime}
+                      onChange={(e) => {
+                        const newEnd = e.target.value;
+                        setEndTime(newEnd);
+                        const [sh, sm] = startTime.split(':').map(Number);
+                        const [eh, em] = newEnd.split(':').map(Number);
+                        let diffMins = (eh * 60 + em) - (sh * 60 + sm);
+                        if (diffMins < 0) diffMins += 24 * 60;
+                        if (diffMins > 0) setDurationMinutes(diffMins);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer"
+                    >
+                      {!TIME_SLOTS.some((s) => s.value === endTime) && (
+                        <option value={endTime}>{formatTimeStringTo12Hour(endTime)}</option>
+                      )}
+                      {TIME_SLOTS.map((slot) => (
+                        <option key={slot.value} value={slot.value}>
+                          {slot.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -440,94 +529,6 @@ export const ScheduleMeetingPage = () => {
               </div>
             </div>
 
-            {/* 4. MEETING TYPE: MODE A (EXTERNAL PROVIDER) vs MODE B (BUILT-IN WEBRTC) */}
-            <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-4">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-2">
-                <Video className="w-4 h-4 text-indigo-500" />
-                <span>Meeting Type & Video Room</span>
-              </h2>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Mode B: Built-in Video Meeting */}
-                <label
-                  onClick={() => setMeetingProvider('builtin')}
-                  className={`p-4 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
-                    meetingProvider === 'builtin'
-                      ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="meetingProvider"
-                    value="builtin"
-                    checked={meetingProvider === 'builtin'}
-                    onChange={() => setMeetingProvider('builtin')}
-                    className="mt-1 text-indigo-600"
-                  />
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">
-                      Built-in Video Room (WebRTC)
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Generates a secure 6-digit room with native real-time audio, video, screen share, and chat.
-                    </p>
-                  </div>
-                </label>
-
-                {/* Mode A: Existing Meeting Provider */}
-                <label
-                  onClick={() => setMeetingProvider('external')}
-                  className={`p-4 rounded-xl border cursor-pointer transition flex items-start gap-3 ${
-                    meetingProvider === 'external'
-                      ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="meetingProvider"
-                    value="external"
-                    checked={meetingProvider === 'external'}
-                    onChange={() => setMeetingProvider('external')}
-                    className="mt-1 text-indigo-600"
-                  />
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">
-                      External Meeting Provider
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Use existing Google Meet, Zoom, or Teams URL. The exact link will be emailed to attendees.
-                    </p>
-                  </div>
-                </label>
-              </div>
-
-              {/* External URL Input if Mode A selected */}
-              {meetingProvider === 'external' ? (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5 flex items-center gap-1.5">
-                    <LinkIcon className="w-3.5 h-3.5 text-indigo-500" />
-                    <span>External Meeting URL *</span>
-                  </label>
-                  <input
-                    type="url"
-                    required={meetingProvider === 'external'}
-                    placeholder="https://meet.google.com/abc-defg-hij or https://zoom.us/j/123456789"
-                    value={externalMeetingUrl}
-                    onChange={(e) => setExternalMeetingUrl(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-                  />
-                </div>
-              ) : (
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 bg-white dark:bg-slate-900 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                  <span>
-                    A unique 6-digit numeric code will be assigned to this room automatically upon scheduling.
-                  </span>
-                </div>
-              )}
-            </div>
 
             {/* 5. PASSCODE SECURITY */}
             <div className="space-y-1.5">
@@ -813,7 +814,7 @@ export const ScheduleMeetingPage = () => {
               )}
             </button>
 
-            <div className="flex gap-2">
+            <div className="flex flex-col sm:flex-row gap-2">
               <button
                 type="button"
                 onClick={handleReset}

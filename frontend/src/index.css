@@ -1,5 +1,75 @@
 @import "tailwindcss";
 
+@theme {
+  --breakpoint-xs: 400px;
+}
+
+/* ========================================================
+ * HIDE SCROLLBARS GLOBALLY
+ * Hides scrollbars across all browsers, containers, and elements
+ * while preserving full, smooth scrollability everywhere.
+ * ======================================================== */
+*,
+*::before,
+*::after {
+  -ms-overflow-style: none !important;
+  /* IE and Edge */
+  scrollbar-width: none !important;
+  /* Firefox */
+  box-sizing: border-box;
+}
+
+*::-webkit-scrollbar {
+  display: none !important;
+  /* Chrome, Safari, Edge, Opera */
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+html,
+body,
+#root {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+  width: 100%;
+  max-width: 100vw;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overflow-x: hidden;
+}
+
+body {
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+#root::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+.no-scrollbar,
+.custom-scrollbar {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.custom-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
 @layer base {
   body {
     @apply antialiased bg-slate-950 text-slate-100 selection:bg-indigo-500 selection:text-white font-sans;
@@ -11,6 +81,7 @@
     opacity: 0;
     transform: scale(0.98);
   }
+
   to {
     opacity: 1;
     transform: scale(1);
@@ -22,87 +93,53 @@
 }
 
 /* ========================================================
- * REAL-TIME FLOATING EMOJI REACTIONS (LEFT SIDE STREAM)
- * Smooth, steady vertical flow from bottom all the way to the top
+ * REAL-TIME FLOATING EMOJI REACTIONS (STRAIGHT VERTICAL PATH)
+ * Strict straight upward travel: zero horizontal drift, wobble, shaking, or scale changes.
+ * Animates strictly vertical Y translation and smooth fade opacity.
  * ======================================================== */
-@keyframes emojiFloatUp {
+@keyframes emojiStraightUp {
   0% {
     opacity: 0;
-    transform: translate3d(0, 20px, 0) scale(0.6);
+    transform: translateY(0);
   }
-  4% {
+  8% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1.1);
+    transform: translateY(-6vh);
   }
-  15% {
+  65% {
     opacity: 1;
-    transform: translate3d(0, -15vh, 0) scale(1);
+    transform: translateY(-52vh);
   }
-  40% {
-    opacity: 1;
-    transform: translate3d(0, -42vh, 0) scale(1);
+  82% {
+    opacity: 0.65;
+    transform: translateY(-70vh);
   }
-  70% {
-    opacity: 1;
-    transform: translate3d(0, -72vh, 0) scale(1);
-  }
-  88% {
-    opacity: 0.95;
-    transform: translate3d(0, -90vh, 0) scale(0.96);
+  94% {
+    opacity: 0.25;
+    transform: translateY(-82vh);
   }
   100% {
     opacity: 0;
-    transform: translate3d(0, -102vh, 0) scale(0.9);
-  }
-}
-
-@keyframes emojiBurstUp {
-  0% {
-    opacity: 0;
-    transform: translate3d(var(--lane-x, 0px), 20px, 0) scale(0.55);
-  }
-  4% {
-    opacity: 1;
-    transform: translate3d(var(--lane-x, 0px), 0, 0) scale(1.15);
-  }
-  15% {
-    opacity: 1;
-    transform: translate3d(var(--lane-x, 0px), -15vh, 0) scale(1);
-  }
-  40% {
-    opacity: 1;
-    transform: translate3d(var(--lane-x, 0px), -42vh, 0) scale(1);
-  }
-  70% {
-    opacity: 1;
-    transform: translate3d(var(--lane-x, 0px), -72vh, 0) scale(1);
-  }
-  88% {
-    opacity: 0.95;
-    transform: translate3d(var(--lane-x, 0px), -90vh, 0) scale(0.95);
-  }
-  100% {
-    opacity: 0;
-    transform: translate3d(var(--lane-x, 0px), -102vh, 0) scale(0.88);
+    transform: translateY(-90vh);
   }
 }
 
 @keyframes emojiReducedMotion {
   0% {
     opacity: 0;
-    transform: scale(0.8);
+    transform: translateY(0);
   }
   20% {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0);
   }
-  80% {
+  75% {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0);
   }
   100% {
     opacity: 0;
-    transform: scale(0.9);
+    transform: translateY(0);
   }
 }
 
@@ -121,6 +158,7 @@
   0% {
     width: 0%;
   }
+
   100% {
     width: 100%;
   }
@@ -130,4 +168,3 @@
   animation: viloSplashProgress 3s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
   will-change: width;
 }
-

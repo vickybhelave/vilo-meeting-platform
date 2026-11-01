@@ -169,7 +169,7 @@ export const InMeetingPollsDrawer = ({
   };
 
   return (
-    <aside className="w-full sm:w-[410px] bg-[#1e1f20] border-l border-white/10 flex flex-col h-full z-40 fixed sm:relative right-0 top-0 text-white shadow-2xl animate-fadeIn">
+    <aside className="w-full sm:w-[410px] bg-[#1e1f20] border-l border-white/10 flex flex-col h-full z-50 sm:z-40 fixed sm:relative right-0 top-0 text-white shadow-2xl animate-fadeIn pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/10 bg-[#1e1f20]">
         <div className="flex items-center gap-2.5">

@@ -1,18 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
 
 /**
- * Premium Left-Side Vertical Emoji Stream
- * - Emojis stream smoothly straight up along the LEFT side of the meeting viewport ("left baaju se")
- * - Zero horizontal swaying or shaking ("hilte hue nahi, side me jaana chahiye")
- * - Sleek sender name pill beside the emoji
- * - Dedicated pointer-events-none overlay
+ * FloatingReactionsOverlay
+ * Real-time video meeting emoji reactions.
+ * - Travels 100% straight upward from its starting position.
+ * - Horizontal X position remains completely fixed throughout the animation.
+ * - Strictly animates vertical Y translation and smooth fade opacity.
+ * - Zero wobbling, shaking, random drifting, rotation, bouncing, or zigzag motion.
+ * - Preserves native emoji appearance, shapes, and proportions.
+ * - Supports concurrent reactions smoothly along clean parallel vertical tracks.
+ * - Full reduced-motion accessibility support.
  */
 export const FloatingReactionsOverlay = ({ reactions = [] }) => {
   const [particles, setParticles] = useState([]);
   const processedEventIdsRef = useRef(new Set());
   const timersRef = useRef(new Set());
+  const laneIndexRef = useRef(0);
 
-  // Listen for incoming reactions and spawn left-side particles
+
+  // Listen for incoming reactions and spawn strictly vertical particles
   useEffect(() => {
     if (!reactions || reactions.length === 0) return;
 
@@ -22,10 +28,11 @@ export const FloatingReactionsOverlay = ({ reactions = [] }) => {
     for (const r of reactions) {
       const eventKey = r.eventId || r.id;
       if (!eventKey || processedEventIdsRef.current.has(eventKey)) {
-        continue;
+        continue;1
       }
       processedEventIdsRef.current.add(eventKey);
 
+      
       // Clean old processed event IDs periodically
       if (processedEventIdsRef.current.size > 200) {
         const arr = Array.from(processedEventIdsRef.current);
@@ -34,76 +41,41 @@ export const FloatingReactionsOverlay = ({ reactions = [] }) => {
 
       const emoji = r.emoji || r.reaction || '❤️';
       const userName = r.userName || 'Participant';
-      const isBurst = Boolean(r.isBurst);
-      const burstCount = isBurst ? Math.min(15, Math.max(8, Number(r.burstCount) || 12)) : 1;
 
-      // 1. Single Reaction Particle (Left Side, Straight Up, No Shaking)
-      if (!isBurst) {
-        const duration = 3.8; // smooth, steady rise from bottom to top
-        const particleId = `p_${eventKey}_0`;
+      // Distribute concurrent reactions across 4 fixed parallel vertical lanes
+      // Each lane has a fixed horizontal position from the left edge:
+      // Lane 0: 24px, Lane 1: 64px, Lane 2: 104px, Lane 3: 144px
+      const lane = laneIndexRef.current % 4;
+      laneIndexRef.current = (laneIndexRef.current + 1) % 4;
+      const leftOffset = `calc(1.5rem + ${lane * 40}px)`;
 
-        newParticles.push({
-          id: particleId,
-          emoji,
-          userName,
-          showName: true,
-          isBurst: false,
-          laneX: '0px',
-          duration: `${duration}s`,
-          delay: '0s',
-          fontSize: '36px',
-          createdAt: now,
-        });
+      const durationSec = 3.2;
+      const particleId = `p_${eventKey}_${now}`;
 
-        const timeoutMs = Math.round(duration * 1000 + 400);
-        const t = setTimeout(() => {
-          setParticles((prev) => prev.filter((p) => p.id !== particleId));
-          timersRef.current.delete(t);
-        }, timeoutMs);
-        timersRef.current.add(t);
-      } else {
-        // 2. Celebratory Burst Stream (Rising along the left side column)
-        const totalInBurst = burstCount;
-        // Sub-lanes within the left column so burst emojis don't directly overlap
-        const laneOffsets = [0, 18, 36, 10, 26, 42, 6, 20, 32, 14, 28, 40];
+      newParticles.push({
+        id: particleId,
+        emoji,
+        userName,
+        showName: Boolean(userName),
+        left: leftOffset,
+        duration: `${durationSec}s`,
+        createdAt: now,
+      });
 
-        for (let i = 0; i < totalInBurst; i++) {
-          const particleId = `p_${eventKey}_${i}`;
-          const laneX = `${laneOffsets[i % laneOffsets.length]}px`;
-          const duration = 3.2 + (i % 3) * 0.25; // 3.2s - 3.7s
-          const delayMs = i * 70; // Staggered upward flow
-
-          newParticles.push({
-            id: particleId,
-            emoji,
-            userName,
-            showName: i === 0, // Only show name badge on the primary emoji in the burst
-            isBurst: true,
-            laneX,
-            duration: `${duration}s`,
-            delay: `${delayMs}ms`,
-            fontSize: `${32 + (i % 3) * 4}px`,
-            createdAt: now,
-          });
-
-          const timeoutMs = Math.round(delayMs + duration * 1000 + 400);
-          const t = setTimeout(() => {
-            setParticles((prev) => prev.filter((p) => p.id !== particleId));
-            timersRef.current.delete(t);
-          }, timeoutMs);
-          timersRef.current.add(t);
-        }
-      }
+      // Cleanup safety timeout
+      const timeoutMs = Math.round(durationSec * 1000 + 300);
+      const t = setTimeout(() => {
+        setParticles((prev) => prev.filter((p) => p.id !== particleId));
+        timersRef.current.delete(t);
+      }, timeoutMs);
+      timersRef.current.add(t);
     }
 
     if (newParticles.length > 0) {
       setParticles((prev) => {
-        // Enforce maximum concurrent active particles
         const combined = [...prev, ...newParticles];
-        if (combined.length > 45) {
-          return combined.slice(-45);
-        }
-        return combined;
+        // Enforce maximum concurrent active particles
+        return combined.slice(-40);
       });
     }
   }, [reactions]);
@@ -117,11 +89,11 @@ export const FloatingReactionsOverlay = ({ reactions = [] }) => {
   }, []);
 
   const handleParticleAnimationEnd = (e, particleId) => {
-    // CRITICAL: Stop bubbling from any inner elements (e.g. badges or spans)
+    // Only handle animationend bubbling from the particle container itself
     if (e.target !== e.currentTarget) return;
     setParticles((prev) => prev.filter((p) => p.id !== particleId));
   };
-
+  
   return (
     <div
       className="fixed inset-0 pointer-events-none z-50 overflow-hidden select-none"
@@ -131,30 +103,26 @@ export const FloatingReactionsOverlay = ({ reactions = [] }) => {
         <div
           key={p.id}
           onAnimationEnd={(e) => handleParticleAnimationEnd(e, p.id)}
-          className="absolute bottom-20 left-4 sm:left-6 md:left-8 pointer-events-none flex items-center gap-2 emoji-float-particle will-change-transform"
+          className="absolute bottom-24 pointer-events-none flex items-center gap-2 emoji-float-particle will-change-transform"
           style={{
-            animationName: p.isBurst ? 'emojiBurstUp' : 'emojiFloatUp',
+            left: p.left,
+            animationName: 'emojiStraightUp',
             animationDuration: p.duration,
-            animationDelay: p.delay,
-            animationTimingFunction: 'cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+            animationTimingFunction: 'cubic-bezier(0.2, 0.6, 0.35, 1)',
             animationFillMode: 'forwards',
-            '--lane-x': p.laneX,
           }}
         >
-          {/* Animated Emoji Glyph - Left Side, Steady & Smooth */}
+          {/* Native Emoji Glyph - Fixed proportions, zero distortion */}
           <span
-            className="inline-block drop-shadow-lg select-none shrink-0"
-            style={{
-              fontSize: p.fontSize,
-              lineHeight: 1,
-            }}
+            className="inline-block drop-shadow-md select-none shrink-0 text-3xl sm:text-4xl"
+            style={{ lineHeight: 1 }}
           >
             {p.emoji}
           </span>
 
-          {/* Clean Sender Name Badge - beside the emoji, without inner keyframe animation */}
+          {/* Clean Sender Name Badge */}
           {p.showName && p.userName && (
-            <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-950/85 backdrop-blur-md text-white border border-white/10 shadow-xl truncate max-w-[150px] pointer-events-none transition-opacity duration-200">
+            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-950/85 backdrop-blur-md text-slate-200 border border-white/10 shadow-lg truncate max-w-[130px] pointer-events-none">
               {p.userName}
             </span>
           )}

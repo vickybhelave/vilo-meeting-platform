@@ -113,8 +113,18 @@ export const ParticipantGrid = ({
       p.user?.avatar ||
       '';
     const role = p.role || p.user?.role || 'attendee';
-    const isAudioMuted = isLocal ? Boolean(p.isAudioMuted) : !p.audioEnabled;
-    const isVideoMuted = isLocal ? Boolean(p.isVideoMuted) : !p.videoEnabled;
+    const hasStreamVideo = Boolean(
+      p.stream &&
+      p.stream.getVideoTracks().some(
+        (t) => t.readyState !== 'ended' && !t._isDummy && !t.label?.toLowerCase().includes('dummy')
+      )
+    );
+    const isAudioMuted = isLocal
+      ? Boolean(p.isAudioMuted)
+      : (typeof p.audioEnabled === 'boolean' ? !p.audioEnabled : false);
+    const isVideoMuted = isLocal
+      ? Boolean(p.isVideoMuted)
+      : (typeof p.videoEnabled === 'boolean' ? !p.videoEnabled : !hasStreamVideo);
     const isScreenSharing = Boolean(p.isScreenSharing);
     const isHandRaised = isLocal ? Boolean(p.isHandRaised) : Boolean(p.user?.isHandRaised);
     const handOrder = handRaisedOrderMap.get(sId);

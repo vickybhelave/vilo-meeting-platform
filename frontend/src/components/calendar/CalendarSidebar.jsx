@@ -136,26 +136,51 @@ export const CalendarSidebar = ({
   const targetMonth = selectedDate.getMonth();
   const targetDay = selectedDate.getDate();
 
+  // Helper: A real calendar event or actual meeting (exclude solo abandoned test rooms)
+  const isValidCalendarMeeting = (m) => {
+    if (!m || m.status === 'cancelled') return false;
+    // Scheduled calendar event/goal/task/event/focus
+    if (m.eventType && m.eventType !== 'meeting') return true;
+    // Scheduled meeting with custom title or invitees
+    if (m.scheduledDate && m.title !== 'Instant Meeting') return true;
+    // For instant meetings, only count if multiple participants actually joined
+    const pCount = Array.isArray(m.participants) ? m.participants.length : 0;
+    return pCount >= 2;
+  };
+
   const selectedDayMeetings = allMeetings.filter((m) => {
-    if (m.status === 'cancelled') return false;
+    if (!isValidCalendarMeeting(m)) return false;
     const d = new Date(m.startTime || m.startDateTime || m.scheduledDate);
     return d.getFullYear() === targetYear && d.getMonth() === targetMonth && d.getDate() === targetDay;
   });
 
-  const totalDayMinutes = selectedDayMeetings.reduce((acc, m) => acc + (Number(m.durationMinutes) || 45), 0);
-  const totalDayHours = (totalDayMinutes / 60).toFixed(1).replace('.0', '');
+  const totalDayMinutes = selectedDayMeetings.reduce((acc, m) => {
+    const dur = Number(m.durationMinutes) || Number(m.duration) || 0;
+    return acc + Math.min(dur, 240);
+  }, 0);
 
-  // Average meeting duration
-  const validDurations = allMeetings
-    .filter((m) => m.status !== 'cancelled' && m.durationMinutes)
-    .map((m) => Number(m.durationMinutes));
+  const formatMeetingDuration = (totalMinutes) => {
+    if (!totalMinutes || totalMinutes <= 0) return '0 hr';
+    if (totalMinutes < 60) return `${totalMinutes} min`;
+    const hrs = (totalMinutes / 60).toFixed(1).replace('.0', '');
+    return `${hrs} hr`;
+  };
+
+  const totalDayHoursText = formatMeetingDuration(totalDayMinutes);
+
+  // Average meeting duration among real meetings
+  const validMeetings = allMeetings.filter(isValidCalendarMeeting);
+  const validDurations = validMeetings
+    .map((m) => Math.min(Number(m.durationMinutes) || Number(m.duration) || 0, 240))
+    .filter((d) => d > 0);
+
   const avgMinutes = validDurations.length > 0
     ? Math.round(validDurations.reduce((a, b) => a + b, 0) / validDurations.length)
-    : 45;
-  const avgHours = (avgMinutes / 60).toFixed(1).replace('.0', '');
+    : 0;
+  const avgHoursText = formatMeetingDuration(avgMinutes);
 
   const upcomingCount = allMeetings.filter(
-    (m) => new Date(m.startTime || m.scheduledDate) >= now && m.status !== 'cancelled'
+    (m) => isValidCalendarMeeting(m) && new Date(m.startTime || m.scheduledDate) >= now
   ).length;
 
   const dayHeaderLabel = selectedDate.toLocaleDateString('en-US', {
@@ -178,7 +203,7 @@ export const CalendarSidebar = ({
   ];
 
   return (
-    <aside className="w-full shrink-0 bg-white dark:bg-slate-900 p-3 sm:p-4 space-y-5 select-none">
+    <aside className="w-full shrink-0 bg-white dark:bg-slate-900 p-3 sm:p-4 space-y-5 select-none pb-24 lg:pb-6">
       {/* 1. Google Calendar-Style "+ Create" Pill Button with 5 Options */}
       <div className="relative" ref={createRef}>
         <div className="flex items-center">
@@ -593,7 +618,14 @@ export const CalendarSidebar = ({
               {dayHeaderLabel}
             </span>
             <p className="font-medium text-slate-700 dark:text-slate-300">
-              {totalDayHours} hr in meetings <span className="text-slate-400 text-[11px]">(avg: {avgHours} hr)</span>
+              {totalDayMinutes === 0 ? (
+                <span>0 hr in meetings</span>
+              ) : (
+                <>
+                  {totalDayHoursText} in meetings{' '}
+                  <span className="text-slate-400 text-[11px]">(avg: {avgHoursText})</span>
+                </>
+              )}
             </p>
             <div className="flex items-center justify-between pt-1 text-[11px] text-slate-400 border-t border-slate-100 dark:border-slate-800">
               <span>Upcoming meetings</span>

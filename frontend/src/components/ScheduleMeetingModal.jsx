@@ -16,16 +16,27 @@ import { RecurrenceSelector } from './calendar/RecurrenceSelector.jsx';
 import { ConflictReviewModal } from './calendar/ConflictReviewModal.jsx';
 import ReminderSelector from './ReminderSelector.jsx';
 
+const getTodayLocalDate = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
+
+const getNextUpcomingTime = () => {
+  const now = new Date();
+  const m = now.getMinutes();
+  const addMinutes = m < 30 ? (30 - m) : (60 - m);
+  const target = new Date(now.getTime() + addMinutes * 60000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+};
+
 export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
   const navigate = useNavigate();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return d.toISOString().split('T')[0];
-  });
-  const [time, setTime] = useState('10:00');
+  const [date, setDate] = useState(() => getTodayLocalDate());
+  const [time, setTime] = useState(() => getNextUpcomingTime());
   const [duration, setDuration] = useState(45);
   const [passcode, setPasscode] = useState('');
   const [selectedInvitees, setSelectedInvitees] = useState([]);
@@ -102,8 +113,8 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm animate-fadeIn">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/65 backdrop-blur-sm animate-fadeIn">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-4 sm:p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
         <div className="flex items-center gap-2 absolute top-5 right-5">
           <button
             type="button"
@@ -154,7 +165,7 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5">
                 Date *
@@ -162,15 +173,23 @@ export const ScheduleMeetingModal = ({ isOpen, onClose, onSchedule }) => {
               <input
                 type="date"
                 required
-                min={new Date().toISOString().split('T')[0]}
+                min={getTodayLocalDate()}
                 value={date}
                 onChange={(e) => {
-                  const todayStr = new Date().toISOString().split('T')[0];
+                  const todayStr = getTodayLocalDate();
                   if (e.target.value < todayStr) {
                     alert('You cannot schedule a meeting in the past. Please select a future date and time.');
                     setDate(todayStr);
                   } else {
                     setDate(e.target.value);
+                    if (e.target.value === todayStr) {
+                      const now = new Date();
+                      const [h, m] = time.split(':').map(Number);
+                      const selTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
+                      if (selTime.getTime() <= now.getTime()) {
+                        setTime(getNextUpcomingTime());
+                      }
+                    }
                   }
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"

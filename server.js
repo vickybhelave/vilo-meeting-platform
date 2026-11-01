@@ -1,6 +1,14 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+// Global resilience handlers for transient network/socket drops
+process.on('unhandledRejection', (reason) => {
+  console.warn('[Process] Unhandled Rejection intercepted:', reason?.message || reason);
+});
+process.on('uncaughtException', (error) => {
+  console.warn('[Process] Uncaught Exception intercepted:', error?.message || error);
+});
+
 import http from 'http';
 import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
@@ -36,6 +44,10 @@ async function startServer() {
   }
 
   const app = express();
+
+  // Allow larger request bodies for cropped base64 avatar uploads
+  app.use(express.json({ limit: '15mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
   // Mount backend API routes under /api
   app.use(backendApp);

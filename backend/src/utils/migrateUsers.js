@@ -13,21 +13,57 @@ import { logger } from './logger.js';
 const isGenuineUser = (email, uid) => {
   if (!email || typeof email !== 'string') return false;
   const em = email.toLowerCase().trim();
-  if (em.endsWith('@vilo.test') || em.endsWith('@example.com')) return false;
-  if (uid && (uid.startsWith('test_') || uid.startsWith('caller_') || uid.startsWith('test-user-'))) return false;
+  // Filter out dummy/guest/auto-generated domains and emails
+  if (
+    em.endsWith('@meetflow.io') ||
+    em.endsWith('@vilo.test') ||
+    em.endsWith('@example.com') ||
+    !em.includes('@') ||
+    em.indexOf('.') === -1
+  ) {
+    return false;
+  }
+  // Filter out guest, anonymous, or temporary session UIDs
+  if (
+    uid &&
+    (uid.startsWith('test_') ||
+      uid.startsWith('caller_') ||
+      uid.startsWith('test-user-') ||
+      uid.startsWith('guest_') ||
+      uid.startsWith('anon_') ||
+      uid.startsWith('sess_') ||
+      uid.startsWith('user-'))
+  ) {
+    return false;
+  }
   return true;
 };
 
 /**
  * Idempotently syncs and migrates registered users from:
  * 1. Firebase Auth (if service account credentials available)
- * 2. Existing meeting hosts, participants, and invitations
+ * 2. Real meeting hosts and invitations
  * Ensures every genuine user has a clean profile in the User collection.
  */
 export const migrateAndSyncUsers = async () => {
   await connectDB();
 
   logger.info('[User Migration] Starting idempotent registered user directory synchronization...');
+
+  // 0. Active Purge: Delete any guest, fake @meetflow.io, or invalid users from the database
+  try {
+    const purgeResult = await User.deleteMany({
+      $or: [
+        { email: { $regex: /@(meetflow\.io|vilo\.test|example\.com)$/i } },
+        { firebaseUid: { $regex: /^(guest_|anon_|sess_|user-)/i } },
+      ],
+    });
+    if (purgeResult.deletedCount > 0) {
+      logger.info(`[User Migration] Purged ${purgeResult.deletedCount} non-login/guest user records from directory.`);
+    }
+  } catch (purgeErr) {
+    logger.warn(`[User Migration] User purge note: ${purgeErr.message}`);
+  }
 
   const stats = {
     firebaseImported: 0,
@@ -86,11 +122,11 @@ export const migrateAndSyncUsers = async () => {
     }
   }
 
-  // 2. Discover users from existing Meeting records (hosts, participants, attendees)
+  // 2. Discover authentic meeting hosts (NOT unauthenticated participants)
   try {
     const meetings = await Meeting.find({}).lean();
     for (const m of meetings) {
-      // Check host
+      // Check authenticated host only
       const hostEmail = m.host?.email || m.hostEmail;
       const hostUid = m.host?.userId || m.hostId;
       const hostName = m.host?.name || m.hostName || (hostEmail ? hostEmail.split('@')[0] : 'Host');
@@ -106,31 +142,6 @@ export const migrateAndSyncUsers = async () => {
         });
         const after = await User.countDocuments();
         if (after > before) stats.meetingsImported++;
-      }
-
-      // Check participants
-      const people = [
-        ...(Array.isArray(m.participants) ? m.participants : []),
-        ...(Array.isArray(m.attendees) ? m.attendees : []),
-      ];
-
-      for (const p of people) {
-        const pEmail = p.email || p.userEmail;
-        const pUid = p.userId || p.uid || p.firebaseUid;
-        const pName = p.name || (pEmail ? pEmail.split('@')[0] : 'User');
-        const pPhoto = p.photo || p.profilePhoto || '';
-
-        if (pEmail && isGenuineUser(pEmail, pUid)) {
-          const before = await User.countDocuments();
-          await upsertTrustedUser({
-            firebaseUid: pUid,
-            email: pEmail,
-            name: pName,
-            profilePhoto: pPhoto,
-          });
-          const after = await User.countDocuments();
-          if (after > before) stats.meetingsImported++;
-        }
       }
     }
   } catch (err) {

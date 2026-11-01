@@ -3,9 +3,12 @@ import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import User, { inMemoryUsers } from '../models/User.js';
 import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
+import { verifyFirebaseToken } from '../config/firebase.js';
+import { upsertTrustedUser } from '../services/authService.js';
 import { createNotification, setNotificationSocketIO } from '../services/notificationService.js';
 import {
   getMeetingByIdOrCode,
+  validateMeetingJoinEligibility,
   setLiveMeetingChecker,
   recordParticipantConnected,
   recordParticipantDisconnected,
@@ -22,6 +25,7 @@ import {
   deletePoll,
   checkAndExpirePolls,
 } from '../services/pollService.js';
+import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 // Heartbeat configuration
 export const HEARTBEAT_INTERVAL_MS = 10000; // 10 seconds between client heartbeats
@@ -92,17 +96,42 @@ export const ROLES = {
   PARTICIPANT: 'PARTICIPANT',
 };
 
-export const isHostRole = (r) => r === 'HOST' || r === 'host';
-export const isCoHostRole = (r) => r === 'CO_HOST' || r === 'co-host';
+export const isHostRole = (r) => {
+  if (!r || typeof r !== 'string') return false;
+  return r.toLowerCase() === 'host';
+};
+export const isCoHostRole = (r) => {
+  if (!r || typeof r !== 'string') return false;
+  const lower = r.toLowerCase().replace(/[-_]/g, '');
+  return lower === 'cohost';
+};
 export const canModerate = (r) => isHostRole(r) || isCoHostRole(r);
+
+export const isMeetingHost = (roomState, socketId, participant) => {
+  if (!participant && roomState && socketId) {
+    participant = roomState.participants?.get(socketId);
+  }
+  if (!participant) return false;
+  if (isHostRole(participant.role)) return true;
+  if (roomState?.hostUserId && (participant.userId === roomState.hostUserId || participant.firebaseUid === roomState.hostUserId)) {
+    return true;
+  }
+  return false;
+};
 
 /**
  * Helper to determine user role authoritatively
  */
-const getUserRole = (userId, meeting, roomState, isHostClaim = false) => {
+const getUserRole = (userId, meeting, roomState, isHostClaim = false, userEmail = '') => {
   const hasAuthoritativeHost = Boolean(meeting?.hostId && meeting.hostId !== 'host' && meeting.hostId !== '');
-  if (hasAuthoritativeHost) {
-    if (userId === meeting.hostId || userId === meeting.host?.userId) {
+  const hostEmailMatches = Boolean(
+    meeting?.hostEmail &&
+    userEmail &&
+    meeting.hostEmail.toLowerCase() === userEmail.toLowerCase()
+  );
+
+  if (hasAuthoritativeHost || meeting?.hostEmail) {
+    if (userId === meeting.hostId || userId === meeting.host?.userId || hostEmailMatches) {
       return ROLES.HOST;
     }
     if (
@@ -114,12 +143,12 @@ const getUserRole = (userId, meeting, roomState, isHostClaim = false) => {
     return ROLES.PARTICIPANT;
   }
 
-  // Dynamic / in-memory or ad-hoc meeting rooms
+  // Dynamic / in-memory or ad-hoc meeting rooms: only assign host if explicitly claimed by creator
   if (roomState) {
     if (roomState.hostUserId && roomState.hostUserId === userId) {
       return ROLES.HOST;
     }
-    if (!roomState.hostUserId && (isHostClaim || roomState.participants.size === 0)) {
+    if (!roomState.hostUserId && isHostClaim) {
       roomState.hostUserId = userId;
       if (meeting) {
         meeting.hostId = userId;
@@ -412,18 +441,92 @@ export const initializeSockets = (io) => {
     /**
      * 1. JOIN ROOM / PRE-JOIN REQUEST
      */
-    socket.on('join-room', async ({ meetingId, user, isHost }, callback) => {
+    socket.on('join-room', async (payload = {}, callback) => {
+      const { meetingId, user, isHost, token, passcode } = payload;
       if (!meetingId) {
         if (typeof callback === 'function') callback({ error: 'meetingId is required' });
         return;
       }
 
+      // Mandatory Authentication Verification: Token must be provided and valid
+      const authToken =
+        token ||
+        socket.handshake.auth?.token ||
+        (socket.handshake.headers?.authorization?.startsWith('Bearer ')
+          ? socket.handshake.headers.authorization.split(' ')[1]
+          : null);
+
+      if (!authToken) {
+        logger.warn(`[Socket] Unauthenticated join-room rejected for meeting ${meetingId} (socket: ${socket.id})`);
+        socket.emit('meeting-error', {
+          code: 'AUTH_REQUIRED',
+          message: 'Google authentication required before joining this meeting.',
+        });
+        if (typeof callback === 'function') callback({ error: 'Authentication required' });
+        return;
+      }
+
+      let decodedToken;
+      try {
+        decodedToken = await verifyFirebaseToken(authToken);
+      } catch (authErr) {
+        logger.warn(`[Socket] Invalid token in join-room for meeting ${meetingId}: ${authErr.message}`);
+        socket.emit('meeting-error', {
+          code: 'AUTH_INVALID',
+          message: 'Invalid or expired Google authentication session. Please sign in again.',
+        });
+        if (typeof callback === 'function') callback({ error: 'Invalid authentication session' });
+        return;
+      }
+
+      // Authoritative user resolution in DB / Memory
+      const authenticatedUid = decodedToken.uid;
+      const authenticatedEmail = (decodedToken.email || '').toLowerCase().trim();
+      let authenticatedUser = null;
+
+      try {
+        const { connected } = getDbStatus();
+        if (connected) {
+          authenticatedUser = await User.findOne({
+            $or: [{ firebaseUid: authenticatedUid }, { email: authenticatedEmail }],
+          });
+        } else {
+          for (const u of inMemoryUsers.values()) {
+            if (u.firebaseUid === authenticatedUid || (authenticatedEmail && u.email?.toLowerCase() === authenticatedEmail)) {
+              authenticatedUser = u;
+              break;
+            }
+          }
+        }
+
+        if (!authenticatedUser) {
+          authenticatedUser = await upsertTrustedUser({
+            firebaseUid: authenticatedUid,
+            email: decodedToken.email,
+            name: decodedToken.name,
+            profilePhoto: decodedToken.picture,
+          });
+        }
+      } catch (userErr) {
+        logger.warn(`[Socket] Error resolving authenticated user in join-room: ${userErr.message}`);
+      }
+
       const { canonicalId, meeting } = await resolveCanonicalMeeting(meetingId);
       currentMeetingId = canonicalId;
 
-      if (meeting && meeting.status === 'cancelled') {
-        socket.emit('meeting-error', { message: 'This meeting was cancelled by the host.' });
-        if (typeof callback === 'function') callback({ error: 'This meeting was cancelled by the host.' });
+      // Validate Meeting Join Eligibility (Status, Cancellation, Completed, Passcode, Host restrictions)
+      const eligibility = await validateMeetingJoinEligibility(
+        canonicalId || meetingId,
+        authenticatedUser || { firebaseUid: authenticatedUid, email: authenticatedEmail },
+        passcode || ''
+      );
+
+      if (!eligibility.allowed) {
+        socket.emit('meeting-error', {
+          code: eligibility.status || 'JOIN_FORBIDDEN',
+          message: eligibility.message || 'You are not authorized to join this meeting.',
+        });
+        if (typeof callback === 'function') callback({ error: eligibility.message || 'Cannot join meeting' });
         return;
       }
 
@@ -433,8 +536,15 @@ export const initializeSockets = (io) => {
         activeMeetingRooms.set(meetingId, roomState);
       }
 
-      const userId = user?.userId || user?.firebaseUid || socket.id;
-      const authoritativeRole = getUserRole(userId, meeting, roomState, Boolean(isHost || user?.role === 'HOST'));
+      // Authoritative user identity: userId is strictly the verified Firebase UID
+      const userId = authenticatedUid;
+      const authoritativeRole = getUserRole(
+        userId,
+        meeting,
+        roomState,
+        Boolean(isHost || user?.role === 'HOST'),
+        authenticatedEmail
+      );
 
       // Check if user was previously removed by host
       if (roomState.removedUserIds && roomState.removedUserIds.has(userId)) {
@@ -458,56 +568,21 @@ export const initializeSockets = (io) => {
         return;
       }
 
-      // Resolve profile photo from user payload or MongoDB / memory
-      let resolvedProfilePhoto =
+      // Resolve profile photo from authenticated identity or payload
+      const resolvedProfilePhoto =
+        authenticatedUser?.profilePhoto ||
+        decodedToken.picture ||
         user?.profilePhoto ||
         user?.photoURL ||
         user?.photo ||
-        user?.picture ||
-        user?.avatar ||
         '';
-
-      if (!resolvedProfilePhoto && (userId || user?.email || user?.name)) {
-        try {
-          const { connected } = getDbStatus();
-          if (connected) {
-            const queryConditions = [];
-            if (userId && !userId.startsWith('user-') && !userId.startsWith('sess_')) {
-              queryConditions.push({ firebaseUid: userId });
-            }
-            if (user?.email) {
-              queryConditions.push({ email: user.email.toLowerCase() });
-            }
-            if (user?.name && user.name.trim()) {
-              queryConditions.push({ name: new RegExp(`^${user.name.trim()}$`, 'i') });
-            }
-            if (queryConditions.length > 0) {
-              const dbUser = await User.findOne({ $or: queryConditions }).lean();
-              if (dbUser?.profilePhoto) {
-                resolvedProfilePhoto = dbUser.profilePhoto;
-              }
-            }
-          } else {
-            for (const memUser of inMemoryUsers.values()) {
-              if (
-                (userId && memUser.firebaseUid === userId) ||
-                (user?.email && memUser.email?.toLowerCase() === user.email.toLowerCase()) ||
-                (user?.name && memUser.name?.toLowerCase() === user.name.toLowerCase())
-              ) {
-                if (memUser.profilePhoto) {
-                  resolvedProfilePhoto = memUser.profilePhoto;
-                  break;
-                }
-              }
-            }
-          }
-        } catch (dbErr) {
-          logger.warn(`[Socket] Profile photo lookup warning: ${dbErr.message}`);
-        }
-      }
 
       const enrichedUser = {
         ...user,
+        userId,
+        firebaseUid: userId,
+        email: authenticatedEmail,
+        name: (user?.name && user.name.trim()) || authenticatedUser?.name || decodedToken.name || 'Participant',
         profilePhoto: resolvedProfilePhoto,
         photoURL: resolvedProfilePhoto,
         photo: resolvedProfilePhoto,
@@ -578,12 +653,13 @@ export const initializeSockets = (io) => {
       const sessionId = user?.sessionId || `sess_${sock.id}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       const nowTs = Date.now();
 
-      // 1. Prevent duplicate participant entries when the same user reconnects: clean up prior socket
+      // 1. Prevent duplicate participant entries when reconnecting: clean up prior socket for this participant
       for (const [existingSocketId, existingParticipant] of roomState.participants.entries()) {
-        const isSameUser = (userId && existingParticipant.userId === userId) ||
-                           (sessionId && existingParticipant.sessionId === sessionId);
-        if (isSameUser && existingSocketId !== sock.id) {
-          logger.info(`[Presence] Reconnect detected for user ${existingParticipant.name}. Evicting prior socket ${existingSocketId}`);
+        const isSameParticipant =
+          (sessionId && existingParticipant.sessionId === sessionId) ||
+          (userId && existingParticipant.userId === userId);
+        if (isSameParticipant && existingSocketId !== sock.id) {
+          logger.info(`[Presence] Reconnect detected for user ${existingParticipant.name} (session: ${sessionId}). Evicting prior socket ${existingSocketId}`);
           roomState.participants.delete(existingSocketId);
 
           // Broadcast user-left for the old socket so existing peers remove it immediately
@@ -609,16 +685,10 @@ export const initializeSockets = (io) => {
         }
       }
 
-      // 2. Extract existing participants (strictly excluding joining socket and deduplicating by unique userId)
+      // 2. Extract existing participants (excluding joining socket)
       const existingUsers = [];
-      const seenExistingUserIds = new Set();
       roomState.participants.forEach((userData, existingSocketId) => {
         if (existingSocketId === sock.id) return;
-        const existingUid = userData.userId || userData.id;
-        if (existingUid && existingUid === userId) return;
-        if (existingUid && seenExistingUserIds.has(existingUid)) return;
-        if (existingUid) seenExistingUserIds.add(existingUid);
-
         existingUsers.push({
           socketId: existingSocketId,
           user: userData,
@@ -673,6 +743,8 @@ export const initializeSockets = (io) => {
         waitingRoomEnabled: roomState.waitingRoomEnabled,
         screenShareAllowed: roomState.screenShareAllowed,
         chatAllowed: roomState.chatAllowed !== false,
+        audioLocked: Boolean(roomState.participantsAudioLocked),
+        videoLocked: Boolean(roomState.participantsVideoLocked),
         participants: existingUsers,
         heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
       });
@@ -866,6 +938,14 @@ export const initializeSockets = (io) => {
       }
       if (!mid) return;
       const roomState = activeMeetingRooms.get(mid);
+      if (roomState && isScreenSharing && roomState.screenShareAllowed === false) {
+        const participant = roomState.participants.get(socket.id);
+        const isHost = isMeetingHost(roomState, socket.id, participant);
+        if (!isHost) {
+          socket.emit('moderation-error', { message: 'Screen sharing has been disabled by the host.' });
+          return;
+        }
+      }
       if (roomState && roomState.participants.has(socket.id)) {
         roomState.participants.get(socket.id).isScreenSharing = isScreenSharing;
       }
@@ -1113,7 +1193,7 @@ export const initializeSockets = (io) => {
       // Feature: Host-Controlled Live Meeting Chat
       // If chat is disabled (roomState.chatAllowed === false), ONLY the meeting host can send chat messages.
       if (roomState && roomState.chatAllowed === false) {
-        const isHost = sender ? isHostRole(sender.role) : false;
+        const isHost = sender ? isMeetingHost(roomState, socket.id, sender) : false;
         if (!isHost) {
           socket.emit('chat-error', {
             message: 'Chat has been disabled by the host. Only the host can send messages.',
@@ -1134,17 +1214,66 @@ export const initializeSockets = (io) => {
         .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
         .replace(/on\w+\s*=\s*["'][^"']*["']/gi, '');
 
-      const isPrivate = Boolean((rawMsg.isPrivate || payload?.isPrivate) && (rawMsg.recipientSocketId || payload?.recipientSocketId));
-      const recipientSocketId = rawMsg.recipientSocketId || payload?.recipientSocketId;
+      const isPrivate = Boolean(
+        rawMsg.isPrivate ||
+        payload?.isPrivate ||
+        rawMsg.type === 'private' ||
+        payload?.type === 'private' ||
+        rawMsg.recipientSocketId ||
+        payload?.recipientSocketId ||
+        rawMsg.recipientUserId ||
+        payload?.recipientUserId
+      );
 
-      // Verify recipient membership for private message
+      let targetRecipientSocketId = null;
+      let recipientParticipant = null;
+
+      // Authoritative verification of recipient membership in active meeting
       if (isPrivate) {
-        if (!roomState || !roomState.participants.has(recipientSocketId)) {
+        if (!roomState || !roomState.participants) {
+          socket.emit('chat-error', { message: 'Meeting room not found or inactive.' });
+          if (typeof callback === 'function') callback({ error: 'Meeting room not found or inactive.' });
+          return;
+        }
+
+        const candidateSocketId = rawMsg.recipientSocketId || payload?.recipientSocketId;
+        const candidateUserId = rawMsg.recipientUserId || payload?.recipientUserId;
+
+        if (candidateSocketId && roomState.participants.has(candidateSocketId)) {
+          targetRecipientSocketId = candidateSocketId;
+          recipientParticipant = roomState.participants.get(candidateSocketId);
+        } else if (candidateUserId) {
+          for (const [sId, p] of roomState.participants.entries()) {
+            if (p.userId === candidateUserId || p.sessionId === candidateUserId) {
+              targetRecipientSocketId = sId;
+              recipientParticipant = p;
+              break;
+            }
+          }
+        }
+
+        if (!recipientParticipant || !targetRecipientSocketId) {
           socket.emit('chat-error', { message: 'Recipient is not currently in this meeting.' });
-          if (typeof callback === 'function') callback({ error: 'Recipient not in meeting' });
+          if (typeof callback === 'function') callback({ error: 'Recipient is not currently in this meeting.' });
+          return;
+        }
+
+        // Prevent sending private messages to self
+        if (targetRecipientSocketId === socket.id || (senderUserId && recipientParticipant.userId === senderUserId)) {
+          socket.emit('chat-error', { message: 'You cannot send private messages to yourself.' });
+          if (typeof callback === 'function') callback({ error: 'You cannot send private messages to yourself.' });
           return;
         }
       }
+
+      const authoritativeRecipient = isPrivate
+        ? {
+            userId: recipientParticipant.userId || '',
+            name: recipientParticipant.name || 'Participant',
+            photo: recipientParticipant.profilePhoto || recipientParticipant.photo || '',
+            socketId: targetRecipientSocketId,
+          }
+        : null;
 
       const chatPayload = {
         meetingId: mid,
@@ -1154,30 +1283,30 @@ export const initializeSockets = (io) => {
           userId: senderUserId,
           name: senderName,
           photo: senderPhoto,
+          socketId: socket.id,
         },
-        recipient: isPrivate
-          ? {
-              userId: message.recipientUserId || '',
-              name: message.recipientName || 'Participant',
-            }
-          : null,
+        recipient: authoritativeRecipient,
         timestamp: new Date().toISOString(),
       };
 
       const savedMsg = await saveChatMessage(chatPayload);
 
       if (isPrivate) {
+        // Privacy Enforcement: Emit ONLY to sender and intended recipient.
+        // Never broadcast to meeting room channel or third-party attendees.
         socket.emit('receive-chat-message', { ...savedMsg, socketId: socket.id });
         socket.emit('chat:message', { ...savedMsg, socketId: socket.id });
-        io.to(recipientSocketId).emit('receive-chat-message', {
+
+        io.to(targetRecipientSocketId).emit('receive-chat-message', {
           ...savedMsg,
           socketId: socket.id,
         });
-        io.to(recipientSocketId).emit('chat:message', {
+        io.to(targetRecipientSocketId).emit('chat:message', {
           ...savedMsg,
           socketId: socket.id,
         });
       } else {
+        // Group Everyone Chat: Broadcast to entire meeting room
         emitToRoom(mid, 'receive-chat-message', {
           ...savedMsg,
           socketId: socket.id,
@@ -1197,24 +1326,48 @@ export const initializeSockets = (io) => {
     const handleChatHistory = async ({ meetingId }, callback) => {
       const mid = meetingId || currentMeetingId;
       const { connected } = getDbStatus();
+      const roomState = activeMeetingRooms.get(mid);
+      const requester = roomState?.participants?.get(socket.id);
+      const requesterUserId = requester?.userId || '';
 
       let history = [];
       if (connected) {
         try {
-          history = await ChatMessage.find({
+          // Security: Retrieve public user messages AND only private messages where requester is sender or recipient
+          const filter = {
             meetingId: mid,
-            type: { $nin: ['private', 'system'] },
-          })
+            type: { $ne: 'system' },
+            $or: [
+              { type: 'user' },
+              ...(requesterUserId
+                ? [
+                    { 'sender.userId': requesterUserId },
+                    { 'recipient.userId': requesterUserId },
+                  ]
+                : []),
+            ],
+          };
+
+          history = await ChatMessage.find(filter)
             .sort({ timestamp: 1 })
-            .limit(100)
+            .limit(150)
             .lean();
         } catch (e) {
           logger.error('Error fetching chat history from MongoDB:', e.message);
         }
       } else {
-        history = inMemoryChatMessages.filter(
-          (m) => m.meetingId === mid && m.type !== 'private' && m.type !== 'system'
-        );
+        history = inMemoryChatMessages.filter((m) => {
+          if (m.meetingId !== mid || m.type === 'system') return false;
+          if (m.type === 'user') return true;
+          if (m.type === 'private') {
+            return (
+              requesterUserId &&
+              (m.sender?.userId === requesterUserId ||
+                m.recipient?.userId === requesterUserId)
+            );
+          }
+          return false;
+        });
       }
 
       if (typeof callback === 'function') {
@@ -1244,9 +1397,15 @@ export const initializeSockets = (io) => {
       }
 
       const target = roomState.participants.get(targetSocketId);
-      if (target) {
-        target.audioEnabled = false;
+      if (!target) return;
+
+      // IMMUNITY: Host can NEVER be muted
+      if (isMeetingHost(roomState, targetSocketId, target)) {
+        socket.emit('moderation-error', { message: 'The meeting host cannot be muted.' });
+        return;
       }
+
+      target.audioEnabled = false;
 
       // Instruct target client to mute hardware audio track
       io.to(targetSocketId).emit('force-mute');
@@ -1270,16 +1429,113 @@ export const initializeSockets = (io) => {
         return;
       }
 
+      roomState.participantsAudioLocked = true;
+
       roomState.participants.forEach((p, sId) => {
-        if (sId !== socket.id && !isHostRole(p.role)) {
+        // IMMUNITY: Strictly exclude the host and caller
+        const isTargetHost = isMeetingHost(roomState, sId, p);
+        if (sId !== socket.id && !isTargetHost) {
           p.audioEnabled = false;
-          io.to(sId).emit('force-mute');
+          io.to(sId).emit('force-mute', { locked: true, reason: 'host_muted_all' });
           io.in(`meeting_${mid}`).emit('user-toggle-audio', {
             socketId: sId,
             audioEnabled: false,
           });
         }
       });
+    });
+
+    // Allow all participants to unmute their microphones
+    socket.on('allow-unmute', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can allow unmuting.' });
+        return;
+      }
+
+      roomState.participantsAudioLocked = false;
+      io.in(`meeting_${mid}`).emit('allow-unmute');
+    });
+
+    // Stop a specific participant's camera
+    socket.on('stop-participant-video', ({ meetingId, targetSocketId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can stop participant cameras.' });
+        return;
+      }
+
+      const target = roomState.participants.get(targetSocketId);
+      if (!target) return;
+
+      // IMMUNITY: Host camera can NEVER be stopped
+      if (isMeetingHost(roomState, targetSocketId, target)) {
+        socket.emit('moderation-error', { message: 'The meeting host camera cannot be stopped.' });
+        return;
+      }
+
+      target.videoEnabled = false;
+
+      // Instruct target client to mute hardware video track
+      io.to(targetSocketId).emit('force-stop-video', { locked: true, reason: 'host_stopped_video' });
+
+      // Broadcast video state change to all peers
+      io.in(`meeting_${mid}`).emit('user-toggle-video', {
+        socketId: targetSocketId,
+        videoEnabled: false,
+      });
+    });
+
+    // Stop all participants' cameras
+    socket.on('stop-all-cameras', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can stop all cameras.' });
+        return;
+      }
+
+      roomState.participantsVideoLocked = true;
+
+      roomState.participants.forEach((p, sId) => {
+        // IMMUNITY: Strictly exclude the host and caller
+        const isTargetHost = isMeetingHost(roomState, sId, p);
+        if (sId !== socket.id && !isTargetHost) {
+          p.videoEnabled = false;
+          io.to(sId).emit('force-stop-video', { locked: true, reason: 'host_stopped_cameras' });
+          io.in(`meeting_${mid}`).emit('user-toggle-video', {
+            socketId: sId,
+            videoEnabled: false,
+          });
+        }
+      });
+    });
+
+    // Allow all participants to turn on their cameras
+    socket.on('allow-camera', ({ meetingId }) => {
+      const mid = meetingId || currentMeetingId;
+      const roomState = activeMeetingRooms.get(mid);
+      if (!roomState) return;
+
+      const caller = roomState.participants.get(socket.id);
+      if (!caller || !canModerate(caller.role)) {
+        socket.emit('moderation-error', { message: 'Only hosts or co-hosts can allow cameras.' });
+        return;
+      }
+
+      roomState.participantsVideoLocked = false;
+      io.in(`meeting_${mid}`).emit('allow-camera');
     });
 
     // Remove participant from meeting
@@ -1295,7 +1551,7 @@ export const initializeSockets = (io) => {
       }
 
       const target = roomState.participants.get(targetSocketId);
-      if (isHostRole(target?.role)) {
+      if (isMeetingHost(roomState, targetSocketId, target)) {
         socket.emit('moderation-error', { message: 'The host cannot be removed.' });
         return;
       }
@@ -1613,15 +1869,18 @@ export const initializeSockets = (io) => {
       const caller = roomState?.participants?.get(socket.id);
       const name = speakerName || caller?.name || 'Speaker';
 
+      // Always transliterate Hindi Devanagari into conversational Roman Hinglish
+      const processedText = transliterateHindiToHinglish(text.trim()).slice(0, 500);
+
       emitToRoom(mid, 'caption:stream', {
         id: 'cap_' + Date.now() + Math.random().toString(36).substring(2, 6),
         socketId: socket.id,
         speakerName: name,
-        text: text.trim().slice(0, 500),
-        language: language || 'en-US',
+        text: processedText,
+        language: language || 'hi-IN',
         isFinal: isFinal !== undefined ? Boolean(isFinal) : true,
         timestamp: Date.now(),
-      });
+      }, true);
     });
 
     // Network Quality Broadcast
@@ -2227,9 +2486,17 @@ export const initializeSockets = (io) => {
             timestamp: now,
           };
 
-          // Broadcast peer disconnection
+          // Broadcast peer disconnection to room and direct to all active remaining participants
           socket.to(roomKey).emit('user-left', leavePayload);
           socket.to(roomKey).emit('participant:left', leavePayload);
+          io.to(roomKey).emit('user-left', leavePayload);
+          io.to(roomKey).emit('participant:left', leavePayload);
+          for (const remainingSocketId of roomState.participants.keys()) {
+            if (remainingSocketId !== socket.id) {
+              io.to(remainingSocketId).emit('user-left', leavePayload);
+              io.to(remainingSocketId).emit('participant:left', leavePayload);
+            }
+          }
 
           // Record participant disconnected in database
           recordParticipantDisconnected(currentMeetingId, departingUser, reason).catch((err) => {
@@ -2255,6 +2522,7 @@ export const initializeSockets = (io) => {
     };
 
     socket.on('leave-room', () => handleLeaveRoom('left'));
+    socket.on('cut-meeting', () => handleLeaveRoom('left'));
 
     socket.on('disconnect', (reason) => {
       logger.info(`Socket disconnected: ${socket.id} (reason: ${reason})`);

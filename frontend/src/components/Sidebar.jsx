@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Calendar,
@@ -45,7 +45,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
   return (
     <aside className="w-64 bg-white dark:bg-[#0c0e14] border-r border-slate-200 dark:border-slate-800/80 flex flex-col justify-between shrink-0 h-full overflow-hidden select-none">
-      <div className="p-3.5 space-y-4 overflow-hidden flex-1 flex flex-col justify-start">
+      <div className="p-3.5 space-y-4 overflow-y-auto no-scrollbar flex-1 flex flex-col justify-start">
         {/* Quick Launch Buttons */}
         <div className="space-y-2">
           <button
@@ -180,11 +180,15 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
       {/* Bottom User Profile Section */}
       <div className="p-3 border-t border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-[#0a0c10]/50 shrink-0">
         <div className="flex items-center justify-between gap-2 p-1.5 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <Link
+            to="/settings"
+            className="flex items-center gap-2.5 min-w-0 flex-1 group cursor-pointer"
+            title="Profile & Settings"
+          >
             <UserAvatar user={user} size="sm" showStatus={true} />
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1.5 truncate">
-                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                <p className="text-xs font-bold text-slate-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                   {user?.name || 'Account'}
                 </p>
                 {user?.role === 'superadmin' && (
@@ -197,7 +201,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
                 {user?.email}
               </p>
             </div>
-          </div>
+          </Link>
 
           <button
             type="button"

@@ -1,10 +1,12 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
+import { getValidatedRedirectUrl } from '../utils/urlValidator.js';
 
 export const PublicRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -15,6 +17,21 @@ export const PublicRoute = ({ children }) => {
   }
 
   if (isAuthenticated) {
+    // If an authenticated user arrives at /login, check if there was a return meeting destination
+    const searchParams = new URLSearchParams(location.search);
+    const redirectParam =
+      searchParams.get('redirect') ||
+      location.state?.from?.pathname ||
+      (typeof window !== 'undefined' ? sessionStorage.getItem('vilo_redirect_url') : null);
+
+    const safeTarget = getValidatedRedirectUrl(redirectParam);
+    if (safeTarget) {
+      try {
+        sessionStorage.removeItem('vilo_redirect_url');
+      } catch (e) {}
+      return <Navigate to={safeTarget} replace />;
+    }
+
     return <Navigate to="/dashboard" replace />;
   }
 

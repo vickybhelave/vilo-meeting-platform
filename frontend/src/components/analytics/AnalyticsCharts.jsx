@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Calendar,
   Clock,
@@ -10,6 +10,8 @@ import {
   LineChart as LineChartIcon,
   BarChart3,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 
 export const AnalyticsCharts = ({
@@ -104,10 +106,12 @@ export const AnalyticsCharts = ({
     return { maxVal: max, minVal: min, chartData: activeDataset };
   }, [activeDataset, currentConfig]);
 
-  // SVG Chart Dimensions
-  const svgWidth = 800;
+  // SVG Chart Dimensions with generous spacing per point
+  const pointSpacing = Math.max(42, chartData.length > 20 ? 46 : 56);
+  const svgWidth = Math.max(780, chartData.length * pointSpacing);
   const svgHeight = 260;
-  const padding = { top: 25, right: 30, bottom: 45, left: 45 };
+  // Padding with right: 90 and top: 38 so points and badges are never cramped against borders
+  const padding = { top: 38, right: 90, bottom: 45, left: 50 };
   const innerWidth = svgWidth - padding.left - padding.right;
   const innerHeight = svgHeight - padding.top - padding.bottom;
 
@@ -124,29 +128,74 @@ export const AnalyticsCharts = ({
     });
   }, [chartData, currentConfig, innerWidth, innerHeight, maxVal, minVal, padding]);
 
-  // Generate smooth SVG curve path (Catmull-Rom or cubic Bezier)
+  // Generate smooth SVG curve path with Monotone Cubic Spline (Fritsch-Carlson)
+  // Strictly prevents any curve dipping below the 0 baseline or overshooting
   const linePath = useMemo(() => {
     if (points.length === 0) return '';
     if (points.length === 1) {
       return `M ${points[0].x - 15} ${points[0].y} L ${points[0].x + 15} ${points[0].y}`;
     }
+    if (points.length === 2) {
+      return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+    }
 
-    let d = `M ${points[0].x} ${points[0].y}`;
-    for (let i = 0; i < points.length - 1; i++) {
-      const p0 = points[i === 0 ? i : i - 1];
+    const n = points.length;
+    const baseY = padding.top + innerHeight;
+    const topY = padding.top;
+
+    const d = new Float64Array(n - 1);
+    const dx = new Float64Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      dx[i] = points[i + 1].x - points[i].x;
+      d[i] = dx[i] === 0 ? 0 : (points[i + 1].y - points[i].y) / dx[i];
+    }
+
+    const m = new Float64Array(n);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      if (d[i - 1] * d[i] <= 0) {
+        m[i] = 0;
+      } else {
+        m[i] = (d[i - 1] + d[i]) / 2;
+      }
+    }
+
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const alpha = m[i] / d[i];
+        const beta = m[i + 1] / d[i];
+        const dist = alpha * alpha + beta * beta;
+        if (dist > 9) {
+          const tau = 3 / Math.sqrt(dist);
+          m[i] = tau * alpha * d[i];
+          m[i + 1] = tau * beta * d[i];
+        }
+      }
+    }
+
+    let path = `M ${points[0].x} ${points[0].y}`;
+    for (let i = 0; i < n - 1; i++) {
       const p1 = points[i];
       const p2 = points[i + 1];
-      const p3 = points[i + 2] || p2;
+      const segDx = dx[i];
 
-      const cp1x = p1.x + (p2.x - p0.x) / 6;
-      const cp1y = p1.y + (p2.y - p0.y) / 6;
-      const cp2x = p2.x - (p3.x - p1.x) / 6;
-      const cp2y = p2.y - (p3.y - p1.y) / 6;
+      let cp1x = p1.x + segDx / 3;
+      let cp1y = p1.y + (m[i] * segDx) / 3;
+      let cp2x = p2.x - segDx / 3;
+      let cp2y = p2.y - (m[i + 1] * segDx) / 3;
 
-      d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
+      // Safety clamp Y to strictly remain between [topY, baseY]
+      cp1y = Math.min(baseY, Math.max(topY, cp1y));
+      cp2y = Math.min(baseY, Math.max(topY, cp2y));
+
+      path += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`;
     }
-    return d;
-  }, [points]);
+    return path;
+  }, [points, padding.top, innerHeight]);
 
   // Area path closing at baseline
   const areaPath = useMemo(() => {
@@ -156,6 +205,31 @@ export const AnalyticsCharts = ({
     const baseY = padding.top + innerHeight;
     return `${linePath} L ${lastX} ${baseY} L ${firstX} ${baseY} Z`;
   }, [linePath, points, innerHeight, padding]);
+
+  const scrollContainerRef = useRef(null);
+
+  // Auto-scroll so the latest data (today's spike) is centered in the visible card
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      const el = scrollContainerRef.current;
+      requestAnimationFrame(() => {
+        if (el) {
+          el.scrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+        }
+      });
+    }
+  }, [chartData.length, chartView, activeMetric]);
+
+  const handleScrollBy = (direction) => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollBy({
+        left: direction === 'left' ? -350 : 350,
+        behavior: 'smooth',
+      });
+    }
+  };
+
+  const latestPoint = points.length > 0 ? points[points.length - 1] : null;
 
   // Y-axis tick intervals (4 steps)
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((pct) => {
@@ -260,6 +334,28 @@ export const AnalyticsCharts = ({
                 <BarChart3 className="w-3.5 h-3.5" />
               </button>
             </div>
+
+            {/* Quick Scroll Navigation Arrows */}
+            {chartData.length > 10 && (
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900/80 p-0.5 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleScrollBy('left')}
+                  title="Scroll to older dates"
+                  className="p-1 rounded-lg hover:bg-white dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleScrollBy('right')}
+                  title="Scroll to recent dates"
+                  className="p-1 rounded-lg hover:bg-white dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -305,198 +401,265 @@ export const AnalyticsCharts = ({
               No meetings recorded for this timeframe.
             </div>
           ) : (
-            <div className="w-full overflow-x-auto relative">
-              <svg
-                viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-                className="w-full h-auto min-w-[500px] overflow-visible"
-              >
-                <defs>
-                  <linearGradient id={currentConfig.gradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={currentConfig.color} stopOpacity="0.4" />
-                    <stop offset="100%" stopColor={currentConfig.color} stopOpacity="0.0" />
-                  </linearGradient>
-                  <linearGradient id={`${currentConfig.gradientId}_bar`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={currentConfig.color} stopOpacity="0.9" />
-                    <stop offset="100%" stopColor={currentConfig.color} stopOpacity="0.4" />
-                  </linearGradient>
-                </defs>
+            <div
+              ref={scrollContainerRef}
+              className="w-full overflow-x-auto relative rounded-2xl pb-3 select-none transition-all scroll-smooth"
+              style={{
+                scrollbarWidth: 'none',
+                msOverflowStyle: 'none',
+              }}
+            >
+              <div className="relative" style={{ width: `${svgWidth}px`, minWidth: '100%' }}>
+                <svg
+                  width={svgWidth}
+                  height={svgHeight}
+                  viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+                  className="overflow-visible block"
+                >
+                  <defs>
+                    <linearGradient id={currentConfig.gradientId} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={currentConfig.color} stopOpacity="0.4" />
+                      <stop offset="100%" stopColor={currentConfig.color} stopOpacity="0.0" />
+                    </linearGradient>
+                    <linearGradient id={`${currentConfig.gradientId}_bar`} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={currentConfig.color} stopOpacity="0.9" />
+                      <stop offset="100%" stopColor={currentConfig.color} stopOpacity="0.4" />
+                    </linearGradient>
+                  </defs>
 
-                {/* Y-axis gridlines */}
-                {yTicks.map((tick, i) => (
-                  <g key={i}>
-                    <line
-                      x1={padding.left}
-                      y1={tick.y}
-                      x2={svgWidth - padding.right}
-                      y2={tick.y}
-                      stroke="currentColor"
-                      className="text-slate-100 dark:text-slate-800/60"
-                      strokeDasharray="4 4"
-                    />
-                    <text
-                      x={padding.left - 8}
-                      y={tick.y + 4}
-                      textAnchor="end"
-                      className="text-[10px] fill-slate-400 font-mono"
-                    >
-                      {tick.val}
-                    </text>
-                  </g>
-                ))}
+                  {/* Y-axis gridlines */}
+                  {yTicks.map((tick, i) => (
+                    <g key={i}>
+                      <line
+                        x1={padding.left}
+                        y1={tick.y}
+                        x2={svgWidth - padding.right}
+                        y2={tick.y}
+                        stroke="currentColor"
+                        className="text-slate-100 dark:text-slate-800/60"
+                        strokeDasharray="4 4"
+                      />
+                      <text
+                        x={padding.left - 8}
+                        y={tick.y + 4}
+                        textAnchor="end"
+                        className="text-[10px] fill-slate-400 font-mono"
+                      >
+                        {tick.val}
+                      </text>
+                    </g>
+                  ))}
 
-                {/* Bar Chart Mode */}
-                {chartType === 'bar' ? (
-                  chartData.map((d, i) => {
-                    const val = d[currentConfig.key] || 0;
-                    const barWidth = Math.max(8, Math.min(36, (innerWidth / chartData.length) * 0.65));
-                    const stepX = innerWidth / chartData.length;
-                    const x = padding.left + i * stepX + (stepX - barWidth) / 2;
-                    const barHeight = Math.max(3, ((val - minVal) / (maxVal - minVal || 1)) * innerHeight);
-                    const y = padding.top + innerHeight - barHeight;
-                    const isHovered = hoveredPoint?.index === i;
-
-                    return (
-                      <g key={i}>
-                        <rect
-                          x={x}
-                          y={y}
-                          width={barWidth}
-                          height={barHeight}
-                          rx={4}
-                          fill={`url(#${currentConfig.gradientId}_bar)`}
-                          stroke={currentConfig.color}
-                          strokeWidth={isHovered ? 2 : 1}
-                          className="transition-all duration-150 cursor-pointer"
-                          onMouseEnter={() =>
-                            setHoveredPoint({
-                              x: x + barWidth / 2,
-                              y,
-                              val,
-                              data: d,
-                              index: i,
-                            })
-                          }
-                          onMouseLeave={() => setHoveredPoint(null)}
-                        />
-                        {/* X-axis label */}
-                        {(chartData.length <= 14 || i % Math.ceil(chartData.length / 10) === 0) && (
-                          <text
-                            x={x + barWidth / 2}
-                            y={padding.top + innerHeight + 20}
-                            textAnchor="middle"
-                            className="text-[10px] fill-slate-400 font-medium"
-                          >
-                            {d.label || d.date}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })
-                ) : (
-                  <>
-                    {/* Area Gradient Fill */}
-                    <path d={areaPath} fill={`url(#${currentConfig.gradientId})`} />
-
-                    {/* Main Curve Line */}
-                    <path
-                      d={linePath}
-                      fill="none"
-                      stroke={currentConfig.color}
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-
-                    {/* Interactive Points */}
-                    {points.map((pt, i) => {
+                  {/* Bar Chart Mode */}
+                  {chartType === 'bar' ? (
+                    chartData.map((d, i) => {
+                      const val = d[currentConfig.key] || 0;
+                      const barWidth = Math.max(8, Math.min(36, (innerWidth / chartData.length) * 0.65));
+                      const stepX = innerWidth / chartData.length;
+                      const x = padding.left + i * stepX + (stepX - barWidth) / 2;
+                      const barHeight = Math.max(3, ((val - minVal) / (maxVal - minVal || 1)) * innerHeight);
+                      const y = padding.top + innerHeight - barHeight;
                       const isHovered = hoveredPoint?.index === i;
+
                       return (
                         <g key={i}>
-                          {isHovered && (
-                            <line
-                              x1={pt.x}
-                              y1={padding.top}
-                              x2={pt.x}
-                              y2={padding.top + innerHeight}
-                              stroke={currentConfig.color}
-                              strokeWidth="1.5"
-                              strokeDasharray="3 3"
-                              opacity="0.6"
-                            />
-                          )}
-
-                          <circle
-                            cx={pt.x}
-                            cy={pt.y}
-                            r={isHovered ? 6 : 3.5}
-                            fill={isHovered ? currentConfig.color : '#ffffff'}
-                            stroke={currentConfig.color}
-                            strokeWidth={isHovered ? 2.5 : 2}
-                            className="transition-all duration-150 cursor-pointer"
-                          />
-
                           <rect
-                            x={pt.x - 15}
-                            y={padding.top}
-                            width={30}
-                            height={innerHeight}
-                            fill="transparent"
-                            className="cursor-pointer"
-                            onMouseEnter={() => setHoveredPoint(pt)}
+                            x={x}
+                            y={y}
+                            width={barWidth}
+                            height={barHeight}
+                            rx={4}
+                            fill={`url(#${currentConfig.gradientId}_bar)`}
+                            stroke={currentConfig.color}
+                            strokeWidth={isHovered ? 2 : 1}
+                            className="transition-all duration-150 cursor-pointer"
+                            onMouseEnter={() =>
+                              setHoveredPoint({
+                                x: x + barWidth / 2,
+                                y,
+                                val,
+                                data: d,
+                                index: i,
+                              })
+                            }
                             onMouseLeave={() => setHoveredPoint(null)}
                           />
-
-                          {(points.length <= 14 || i % Math.ceil(points.length / 10) === 0) && (
+                          {/* X-axis label */}
+                          {(chartData.length <= 14 || i % Math.ceil(chartData.length / 10) === 0 || i === chartData.length - 1) && (
                             <text
-                              x={pt.x}
+                              x={x + barWidth / 2}
                               y={padding.top + innerHeight + 20}
                               textAnchor="middle"
                               className="text-[10px] fill-slate-400 font-medium"
                             >
-                              {pt.data.label || pt.data.date}
+                              {d.label || d.date}
                             </text>
                           )}
                         </g>
                       );
-                    })}
-                  </>
-                )}
-              </svg>
+                    })
+                  ) : (
+                    <>
+                      {/* Area Gradient Fill */}
+                      <path d={areaPath} fill={`url(#${currentConfig.gradientId})`} />
 
-              {/* Hover Tooltip Overlay */}
-              {hoveredPoint && (
-                <div
-                  className="absolute pointer-events-none z-30 bg-[#1e2029] text-white border border-slate-700/80 rounded-xl p-2.5 shadow-2xl text-xs -translate-x-1/2 -translate-y-full transition duration-150"
-                  style={{
-                    left: `${(hoveredPoint.x / svgWidth) * 100}%`,
-                    top: `${(hoveredPoint.y / svgHeight) * 100}%`,
-                    marginTop: '-12px',
-                  }}
-                >
-                  <div className="font-semibold text-slate-300 text-[11px] mb-1">
-                    {hoveredPoint.data.label || hoveredPoint.data.date}
-                  </div>
-                  <div className="flex items-center gap-1.5 font-bold text-white text-sm">
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: currentConfig.color }}
-                    />
-                    <span>
-                      {hoveredPoint.val} {currentConfig.unit}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-1 space-y-0.5 border-t border-slate-800 pt-1">
-                    <div>Meetings: {hoveredPoint.data.meetingsCount || 0}</div>
-                    <div>Hours: {hoveredPoint.data.meetingHours || 0}h</div>
-                    <div>Attendees: {hoveredPoint.data.attendeesCount || 0}</div>
-                    {hoveredPoint.data.pollsCount > 0 && (
-                      <div>
-                        Polls: {hoveredPoint.data.pollsCount} ({hoveredPoint.data.votesCount} votes)
+                      {/* Main Curve Line */}
+                      <path
+                        d={linePath}
+                        fill="none"
+                        stroke={currentConfig.color}
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+
+                      {/* Interactive Points */}
+                      {points.map((pt, i) => {
+                        const isHovered = hoveredPoint?.index === i;
+                        const isLatest = i === points.length - 1;
+                        return (
+                          <g key={i}>
+                            {isHovered && (
+                              <line
+                                x1={pt.x}
+                                y1={padding.top}
+                                x2={pt.x}
+                                y2={padding.top + innerHeight}
+                                stroke={currentConfig.color}
+                                strokeWidth="1.5"
+                                strokeDasharray="3 3"
+                                opacity="0.6"
+                              />
+                            )}
+
+                            <circle
+                              cx={pt.x}
+                              cy={pt.y}
+                              r={isHovered ? 6 : isLatest && pt.val > 0 ? 5 : 3.5}
+                              fill={isHovered || (isLatest && pt.val > 0) ? currentConfig.color : '#ffffff'}
+                              stroke={currentConfig.color}
+                              strokeWidth={isHovered ? 2.5 : 2}
+                              className="transition-all duration-150 cursor-pointer"
+                            />
+
+                            <rect
+                              x={pt.x - 15}
+                              y={padding.top}
+                              width={30}
+                              height={innerHeight}
+                              fill="transparent"
+                              className="cursor-pointer"
+                              onMouseEnter={() => setHoveredPoint(pt)}
+                              onMouseLeave={() => setHoveredPoint(null)}
+                            />
+
+                            {(points.length <= 14 || i % Math.ceil(points.length / 10) === 0 || isLatest) && (
+                              <text
+                                x={pt.x}
+                                y={padding.top + innerHeight + 20}
+                                textAnchor="middle"
+                                className={`text-[10px] font-medium ${
+                                  isLatest ? 'fill-indigo-600 dark:fill-indigo-400 font-bold' : 'fill-slate-400'
+                                }`}
+                              >
+                                {pt.data.label || pt.data.date}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+
+                      {/* Latest Active Point Highlight Badge with Boundary Clamping */}
+                      {latestPoint && latestPoint.val > 0 && (() => {
+                        const badgeWidth = 46;
+                        const badgeHeight = 20;
+                        const badgeX = Math.min(
+                          svgWidth - badgeWidth - 10,
+                          Math.max(padding.left, latestPoint.x - badgeWidth / 2)
+                        );
+                        const badgeY = Math.max(8, latestPoint.y - 28);
+
+                        return (
+                          <g className="pointer-events-none">
+                            <circle
+                              cx={latestPoint.x}
+                              cy={latestPoint.y}
+                              r="9"
+                              fill={currentConfig.color}
+                              opacity="0.25"
+                              className="animate-ping"
+                            />
+                            <rect
+                              x={badgeX}
+                              y={badgeY}
+                              width={badgeWidth}
+                              height={badgeHeight}
+                              rx="10"
+                              fill={currentConfig.color}
+                            />
+                            <text
+                              x={badgeX + badgeWidth / 2}
+                              y={badgeY + 14}
+                              textAnchor="middle"
+                              fill="#ffffff"
+                              className="text-[10px] font-bold tracking-tight"
+                            >
+                              {latestPoint.val} {currentConfig.unit || ''}
+                            </text>
+                          </g>
+                        );
+                      })()}
+                    </>
+                  )}
+                </svg>
+
+                {/* Hover Tooltip Overlay (Pixel-perfect aligned with smart directional positioning) */}
+                {hoveredPoint && (() => {
+                  // Smart directional positioning: flip inward so tooltip is never cut off
+                  const isNearRight = hoveredPoint.x > svgWidth - 170;
+                  const isNearLeft = hoveredPoint.x < 140;
+                  const isNearTop = hoveredPoint.y < 125;
+
+                  // Shift horizontally inward into available width
+                  const transformX = isNearRight ? '-94%' : isNearLeft ? '-6%' : '-50%';
+                  // Flip vertically downward if near top edge to avoid cutting off header
+                  const transformY = isNearTop ? '14px' : 'calc(-100% - 14px)';
+
+                  return (
+                    <div
+                      className="absolute pointer-events-none z-30 bg-[#1e2029] text-white border border-slate-700/80 rounded-xl p-2.5 shadow-2xl text-xs transition-transform duration-100 ease-out min-w-[136px]"
+                      style={{
+                        left: `${hoveredPoint.x}px`,
+                        top: `${hoveredPoint.y}px`,
+                        transform: `translate(${transformX}, ${transformY})`,
+                      }}
+                    >
+                      <div className="font-semibold text-slate-300 text-[11px] mb-1">
+                        {hoveredPoint.data.label || hoveredPoint.data.date}
                       </div>
-                    )}
-                  </div>
-                </div>
-              )}
+                      <div className="flex items-center gap-1.5 font-bold text-white text-sm">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: currentConfig.color }}
+                        />
+                        <span>
+                          {hoveredPoint.val} {currentConfig.unit}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1 space-y-0.5 border-t border-slate-800 pt-1">
+                        <div>Meetings: {hoveredPoint.data.meetingsCount || 0}</div>
+                        <div>Hours: {hoveredPoint.data.meetingHours || 0}h</div>
+                        <div>Attendees: {hoveredPoint.data.attendeesCount || 0}</div>
+                        {hoveredPoint.data.pollsCount > 0 && (
+                          <div>
+                            Polls: {hoveredPoint.data.pollsCount} ({hoveredPoint.data.votesCount} votes)
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
         </div>

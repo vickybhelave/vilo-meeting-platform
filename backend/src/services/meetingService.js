@@ -151,6 +151,7 @@ export const scheduleMeetingRecord = async (
     hasVideoMeeting = false,
     availabilityStatus = 'busy',
     isPrivate = true,
+    baseUrl = '',
   }
 ) => {
   // Parse start and end time
@@ -233,14 +234,8 @@ export const scheduleMeetingRecord = async (
       error.conflictsCount = conflictCheck.conflictsCount;
       throw error;
     } else {
-      const conflictingIdxSet = new Set(conflictCheck.conflicts.map((c) => c.occurrenceIndex));
-      finalOccurrences = rawOccurrences.filter((occ) => !conflictingIdxSet.has(occ.occurrenceIndex));
-      if (finalOccurrences.length === 0) {
-        const error = new Error('All occurrences conflict with existing bookings. Please select different times.');
-        error.statusCode = 409;
-        error.conflicts = conflictCheck.conflicts;
-        throw error;
-      }
+      // User explicitly opted to schedule anyway (allows duplicate timing meetings to be scheduled and managed/cancelled)
+      finalOccurrences = rawOccurrences;
     }
   }
 
@@ -288,7 +283,11 @@ export const scheduleMeetingRecord = async (
     ? `series_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`
     : null;
 
-  const isOnlineMeeting = eventType === 'meeting' || (eventType === 'event' && Boolean(hasVideoMeeting));
+  const isOnlineMeeting =
+    !eventType ||
+    eventType === 'meeting' ||
+    eventType === 'booking' ||
+    (eventType === 'event' && Boolean(hasVideoMeeting));
   const rootMeetingId = generateMeetingId();
   const rootMeetingCode = generateMeetingCode();
   const rootMeetingUrl = isOnlineMeeting ? `/meet/${rootMeetingId}` : '';
@@ -412,16 +411,14 @@ export const scheduleMeetingRecord = async (
 
   const primaryMeeting = createdDocs[0];
 
-  // Send single invitation batch for the series (only for online meetings with invitees)
+  // Send single invitation batch for the series (for meetings, bookings, and events with invitees)
   let emailDeliveryStats = { total: 0, sent: 0, failed: 0, details: [] };
   if (Array.isArray(invitees) && invitees.length > 0) {
     await createInvitations(primaryMeeting, invitees, host);
-    if (isOnlineMeeting) {
-      try {
-        emailDeliveryStats = await sendMeetingInvitationsEmail(primaryMeeting, invitees, host);
-      } catch (err) {
-        console.error('[MeetingService] Email delivery error:', err);
-      }
+    try {
+      emailDeliveryStats = await sendMeetingInvitationsEmail(primaryMeeting, invitees, host, { baseUrl });
+    } catch (err) {
+      console.error('[MeetingService] Email delivery error:', err);
     }
   }
 
@@ -858,45 +855,8 @@ export const getMeetingByIdOrCode = async (identifier) => {
     return inMem;
   }
 
-  // Auto-provision ad-hoc room so friends joining with any code or link always connect
-  const now = new Date();
-  const is6Digit = /^\d{6}$/.test(normalized);
-  const adHocMeeting = {
-    _id: 'm_' + Date.now(),
-    meetingId: is6Digit ? `meet-${normalized}` : (raw.startsWith('meet-') ? raw : `meet-${normalized}`),
-    meetingCode: is6Digit ? normalized : normalized.substring(0, 6),
-    meetingUrl: `/meet/${raw}`,
-    title: `Instant Call (${raw})`,
-    description: 'Direct room session',
-    host: {
-      userId: 'host',
-      name: 'Host',
-      email: '',
-      photo: '',
-    },
-    hostId: '',
-    hostName: 'Host',
-    hostEmail: '',
-    timeZone: 'UTC',
-    meetingProvider: 'builtin',
-    scheduledDate: now,
-    startTime: now,
-    endTime: new Date(now.getTime() + 60 * 60 * 1000),
-    durationMinutes: 60,
-    passcode: '',
-    status: 'ongoing',
-    settings: {
-      waitingRoom: false,
-      participantScreenShare: true,
-      chatEnabled: true,
-      muteOnEntry: false,
-    },
-    participants: [],
-    createdAt: now,
-  };
-
-  inMemoryMeetings.push(adHocMeeting);
-  return adHocMeeting;
+  // If not found in database or in-memory collection, meeting does not exist
+  return null;
 };
 
 /**
@@ -2072,14 +2032,24 @@ export const autoCloseMeetingIfEmpty = async (meetingIdOrCode) => {
       });
       if (meeting && meeting.status === 'ongoing') {
         const start = new Date(meeting.startTime || meeting.createdAt || now);
-        const durationMinutes = Math.max(1, Math.round((now.getTime() - start.getTime()) / 60000));
+        let lastActivity = start.getTime();
+        if (Array.isArray(meeting.participants)) {
+          meeting.participants.forEach((p) => {
+            const t = new Date(p.leftAt || p.lastHeartbeatAt || p.joinedAt || start).getTime();
+            if (t > lastActivity) lastActivity = t;
+          });
+        }
+        const effectiveEnd = lastActivity > start.getTime() ? new Date(lastActivity) : now;
+        const rawMinutes = Math.round((effectiveEnd.getTime() - start.getTime()) / 60000);
+        const isSoloInstant = (!meeting.participants || meeting.participants.length <= 1) && meeting.title === 'Instant Meeting';
+        const durationMinutes = Math.max(1, isSoloInstant ? Math.min(rawMinutes, 15) : Math.min(rawMinutes, 240));
         meeting.status = 'completed';
-        meeting.endTime = now;
+        meeting.endTime = effectiveEnd;
         meeting.durationMinutes = durationMinutes;
         if (meeting.participants) {
           meeting.participants.forEach((p) => {
             if (!p.leftAt) {
-              p.leftAt = now;
+              p.leftAt = effectiveEnd;
               p.status = 'disconnected';
             }
           });
@@ -2096,14 +2066,24 @@ export const autoCloseMeetingIfEmpty = async (meetingIdOrCode) => {
   );
   if (memMeeting && memMeeting.status === 'ongoing') {
     const start = new Date(memMeeting.startTime || memMeeting.createdAt || now);
-    const durationMinutes = Math.max(1, Math.round((now.getTime() - start.getTime()) / 60000));
+    let lastActivity = start.getTime();
+    if (Array.isArray(memMeeting.participants)) {
+      memMeeting.participants.forEach((p) => {
+        const t = new Date(p.leftAt || p.lastHeartbeatAt || p.joinedAt || start).getTime();
+        if (t > lastActivity) lastActivity = t;
+      });
+    }
+    const effectiveEnd = lastActivity > start.getTime() ? new Date(lastActivity) : now;
+    const rawMinutes = Math.round((effectiveEnd.getTime() - start.getTime()) / 60000);
+    const isSoloInstant = (!memMeeting.participants || memMeeting.participants.length <= 1) && memMeeting.title === 'Instant Meeting';
+    const durationMinutes = Math.max(1, isSoloInstant ? Math.min(rawMinutes, 15) : Math.min(rawMinutes, 240));
     memMeeting.status = 'completed';
-    memMeeting.endTime = now;
+    memMeeting.endTime = effectiveEnd;
     memMeeting.durationMinutes = durationMinutes;
     if (memMeeting.participants) {
       memMeeting.participants.forEach((p) => {
         if (!p.leftAt) {
-          p.leftAt = now;
+          p.leftAt = effectiveEnd;
           p.status = 'disconnected';
         }
       });
@@ -2145,7 +2125,7 @@ export const getUserSharedCalendar = async (targetUserId, requestingUser) => {
   const isSelf = targetUser.firebaseUid === reqUid;
   const calendarPrefs = targetUser.preferences?.calendar || {};
   const sharingPermission = calendarPrefs.sharingPermission || 'availability_only';
-  const workingHours = calendarPrefs.workingHours || { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] };
+  const workingHours = calendarPrefs.workingHours || { start: '08:00', end: '23:30', days: [0, 1, 2, 3, 4, 5, 6] };
 
   // If private and not self, return no meetings
   if (!isSelf && sharingPermission === 'private') {
@@ -2282,7 +2262,7 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
     throw error;
   }
 
-  const workingHours = user.preferences?.calendar?.workingHours || { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] };
+  const workingHours = user.preferences?.calendar?.workingHours || { start: '08:00', end: '23:30', days: [0, 1, 2, 3, 4, 5, 6] };
   const targetEmail = user.email.toLowerCase().trim();
 
   // Parse date
@@ -2290,8 +2270,8 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
   const targetDate = new Date(year, month - 1, day);
   const dayOfWeek = targetDate.getDay();
 
-  // Check if working day
-  const isWorkingDay = Array.isArray(workingHours.days) ? workingHours.days.includes(dayOfWeek) : true;
+  // Check if working day: allow all days (0=Sun ... 6=Sat) so users can schedule on weekends as well
+  const isWorkingDay = true;
 
   // Fetch meetings for that day
   const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
@@ -2335,12 +2315,21 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
     });
   }
 
-  // Parse working hours
-  const [startH, startM] = (workingHours.start || '09:00').split(':').map(Number);
-  const [endH, endM] = (workingHours.end || '17:00').split(':').map(Number);
+  // Parse working hours - default to 08:00 - 23:30 so that evening and night slots are available for today and future days
+  const [startH, startM] = (workingHours.start || '08:00').split(':').map(Number);
+  const [endH, endM] = (workingHours.end || '23:30').split(':').map(Number);
 
-  const startMinutes = (isNaN(startH) ? 9 : startH) * 60 + (isNaN(startM) ? 0 : startM);
-  const endMinutes = (isNaN(endH) ? 17 : endH) * 60 + (isNaN(endM) ? 0 : endM);
+  let startMinutes = (isNaN(startH) ? 8 : startH) * 60 + (isNaN(startM) ? 0 : startM);
+  let endMinutes = (isNaN(endH) ? 23 : endH) * 60 + (isNaN(endM) ? 30 : endM);
+
+  // If workingHours end was legacy 17:00 (5 PM) or earlier than 23:00, extend to 23:30
+  // so today's evening/night slots remain available for booking
+  if (endMinutes < 23 * 60) {
+    endMinutes = 23 * 60 + 30;
+  }
+  if (startMinutes > 8 * 60) {
+    startMinutes = 8 * 60;
+  }
 
   const slots = [];
 
@@ -2370,7 +2359,7 @@ export const getUserAvailability = async (targetUserId, dateStr, durationMinutes
       time: timeLabel,
       start: slotStart.toISOString(),
       end: slotEnd.toISOString(),
-      available: !hasConflict && isWorkingDay,
+      available: !hasConflict,
       durationMinutes: dur,
     });
   }
@@ -2490,6 +2479,18 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
     }
   }
 
+  // Build invitees: target user (the one booked with) and organizer (the one booking)
+  const inviteesList = [
+    { email: targetUser.email, name: targetUser.name, firebaseUid: targetUser.firebaseUid },
+  ];
+  if (organizerUser.email && organizerUser.email.toLowerCase().trim() !== targetUser.email.toLowerCase().trim()) {
+    inviteesList.push({
+      email: organizerUser.email,
+      name: organizerUser.name,
+      firebaseUid: organizerUser.firebaseUid,
+    });
+  }
+
   // Create meeting
   const meetingPayload = {
     title: bookingData.title?.trim() || `Meeting with ${targetUser.name}`,
@@ -2502,7 +2503,7 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
     passcode: bookingData.passcode || '',
     recurrence: normalizedRule,
     skipConflicts: Boolean(bookingData.skipConflicts),
-    invitees: [{ email: targetUser.email, name: targetUser.name, firebaseUid: targetUser.firebaseUid }],
+    invitees: inviteesList,
     settings: {
       waitingRoom: false,
       chatEnabled: true,
@@ -2510,6 +2511,7 @@ export const bookMeetingSlot = async (organizerUser, targetUserId, bookingData) 
     },
     eventType: 'booking',
     color: '#0284c7',
+    baseUrl: bookingData.baseUrl,
   };
 
   const createdMeeting = await scheduleMeetingRecord(organizerUser, meetingPayload);

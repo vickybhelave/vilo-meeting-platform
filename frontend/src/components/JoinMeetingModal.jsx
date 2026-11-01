@@ -52,7 +52,13 @@ export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
   const handleSubmit = useCallback(async (codeToJoin) => {
     const code = (codeToJoin || meetingCode).trim();
     if (!code) {
-      setError('Please enter a 6-digit code');
+      setError('Please enter a 6-digit meeting code.');
+      return;
+    }
+
+    const clean = code.replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '').replace(/\s+/g, '').trim();
+    if (/^\d+$/.test(clean) && clean.length !== 6) {
+      setError('Meeting code must be 6 digits (e.g. 583921).');
       return;
     }
 
@@ -60,20 +66,23 @@ export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
     setError('');
 
     try {
-      const clean = code.replace(/^https?:\/\/[^\/]+\/(?:meet|meeting)\//, '').trim();
-      let targetMeeting = null;
-      try {
-        targetMeeting = await meetingService.getMeetingDetails(clean);
-      } catch (e) {
-        // Fallback: proceed if code is 6 digits
-        console.warn('Details pre-check note:', e);
+      const targetMeeting = await meetingService.getMeetingDetails(clean);
+
+      if (!targetMeeting) {
+        setError('Invalid meeting code or meeting does not exist. Please enter a valid code.');
+        return;
       }
 
-      const finalCode = targetMeeting?.meetingCode || targetMeeting?.meetingId || clean;
+      if (targetMeeting.status === 'cancelled' || targetMeeting.status === 'ended') {
+        setError('This meeting has ended.');
+        return;
+      }
+
+      const finalCode = targetMeeting.meetingCode || targetMeeting.meetingId || clean;
       onJoinSuccess?.(finalCode);
       onClose?.();
     } catch (err) {
-      setError(typeof err === 'string' ? err : 'Unable to join meeting with this code');
+      setError('Invalid meeting code or meeting does not exist. Please enter a valid code.');
     } finally {
       setLoading(false);
     }
@@ -114,12 +123,12 @@ export const JoinMeetingModal = ({ isOpen, onClose, onJoinSuccess }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-sm animate-fadeIn"
       onClick={onClose}
     >
       {/* Modal Dialog Card - EXACT Match to User's Quick Code Launcher Image */}
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl max-w-sm w-full p-5 sm:p-6 shadow-2xl relative select-none"
+        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-3xl max-w-sm w-full p-4 sm:p-6 shadow-2xl relative select-none max-h-[calc(100vh-2rem)] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header: [->] QUICK CODE LAUNCHER  ... 6 digits  (and close button) */}

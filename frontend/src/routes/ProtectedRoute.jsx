@@ -3,6 +3,8 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth.js';
 import LoadingSpinner from '../components/LoadingSpinner.jsx';
 
+import { getValidatedRedirectUrl } from '../utils/urlValidator.js';
+
 export const ProtectedRoute = ({ children }) => {
   const { isAuthenticated, loading } = useAuth();
   const location = useLocation();
@@ -16,7 +18,21 @@ export const ProtectedRoute = ({ children }) => {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    const fullPath = location.pathname + location.search;
+    const validated = getValidatedRedirectUrl(fullPath) || fullPath;
+
+    // Persist intended destination across page reloads or OAuth redirects
+    try {
+      sessionStorage.setItem('vilo_redirect_url', validated);
+    } catch (e) {}
+
+    return (
+      <Navigate
+        to={`/login?redirect=${encodeURIComponent(validated)}`}
+        state={{ from: location }}
+        replace
+      />
+    );
   }
 
   return children;

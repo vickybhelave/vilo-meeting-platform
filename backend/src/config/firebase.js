@@ -43,12 +43,12 @@ export const initFirebaseAdmin = () => {
  */
 export const verifyFirebaseToken = async (token) => {
   if (!token) {
-    throw new Error('Google authentication token nahi mila');
+    throw new Error('Google authentication token not provided');
   }
 
   // Reject mock or demo tokens
   if (token.startsWith('demo-token-') || token.startsWith('mock-token-')) {
-    throw new Error('Invalid token. Sirf genuine Firebase Google account se login allowed hai.');
+    throw new Error('Invalid token. Only genuine Firebase Google accounts are allowed.');
   }
 
   if (firebaseAdminInitialized && admin.apps.length) {
@@ -63,7 +63,7 @@ export const verifyFirebaseToken = async (token) => {
 
       // Check token expiration
       if (payload.exp && payload.exp * 1000 < Date.now()) {
-        throw new Error('Google session expired ho gaya hai. Dobara sign in karein.');
+        throw new Error('Google session has expired. Please sign in again.');
       }
 
       const uid = payload.user_id || payload.sub || payload.uid;
@@ -81,7 +81,7 @@ export const verifyFirebaseToken = async (token) => {
     }
   } catch (err) {
     logger.warn(`Could not verify Google token: ${err.message}`);
-    throw new Error('Google token verify nahi ho saka: ' + err.message);
+    throw new Error('Failed to verify Google token: ' + err.message);
   }
 
   throw new Error('Invalid Google token format.');

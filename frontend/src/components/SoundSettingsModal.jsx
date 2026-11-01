@@ -78,9 +78,9 @@ export const SoundSettingsModal = ({ isOpen, onClose }) => {
   const volumePercent = Math.round((preferences.volume ?? 0.75) * 100);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-fadeIn">
       <div
-        className="w-full max-w-lg bg-[#202124] border border-white/10 rounded-3xl p-6 shadow-2xl space-y-5 text-white max-h-[90vh] overflow-y-auto"
+        className="w-full max-w-lg bg-[#202124] border border-white/10 rounded-3xl p-4 sm:p-6 shadow-2xl space-y-5 text-white max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

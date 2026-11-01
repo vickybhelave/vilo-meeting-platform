@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { Mic, MicOff, Crown, ShieldCheck, Hand, Monitor, Pin, Wifi, WifiOff, Volume2 } from 'lucide-react';
 import UserAvatar from './UserAvatar.jsx';
 
@@ -114,13 +114,95 @@ export const ParticipantVideoTile = ({
 }) => {
   const videoRef = useRef(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [trackRevision, setTrackRevision] = useState(0);
 
-  // Hook up video stream
+  // Dynamically listen to stream and track events so remote camera arrival triggers immediate re-render
   useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-    }
+    if (!stream) return;
+    const handleTrackChange = () => setTrackRevision((r) => r + 1);
+
+    stream.addEventListener('addtrack', handleTrackChange);
+    stream.addEventListener('removetrack', handleTrackChange);
+
+    const tracks = stream.getTracks();
+    tracks.forEach((t) => {
+      t.addEventListener('unmute', handleTrackChange);
+      t.addEventListener('mute', handleTrackChange);
+      t.addEventListener('ended', handleTrackChange);
+    });
+
+    return () => {
+      stream.removeEventListener('addtrack', handleTrackChange);
+      stream.removeEventListener('removetrack', handleTrackChange);
+      tracks.forEach((t) => {
+        t.removeEventListener('unmute', handleTrackChange);
+        t.removeEventListener('mute', handleTrackChange);
+        t.removeEventListener('ended', handleTrackChange);
+      });
+    };
   }, [stream]);
+
+  // Check if real live camera video track is present
+  const hasRealVideoTrack = Boolean(
+    stream &&
+    stream.getVideoTracks?.().some(
+      (t) => t.readyState !== 'ended' && !t._isDummy && !t.label?.toLowerCase().includes('dummy')
+    )
+  );
+  const hasVideo = !isVideoMuted && hasRealVideoTrack;
+
+  // Callback ref: immediately attaches stream and starts playback the instant the <video> element mounts
+  const attachVideo = useCallback((video) => {
+    videoRef.current = video;
+    if (!video) return;
+
+    if (stream) {
+      if (video.srcObject !== stream) {
+        video.srcObject = stream;
+      }
+      if (isLocal) {
+        video.muted = true;
+        video.defaultMuted = true;
+      } else {
+        video.muted = false;
+        video.defaultMuted = false;
+      }
+      video.play().catch((err) => {
+        if (err.name !== 'AbortError') console.warn('[VideoTile] play error:', err.message);
+      });
+    } else {
+      video.srcObject = null;
+    }
+  }, [stream, isLocal]);
+
+  // Hook up video stream and ensure playback starts reliably without black frames
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (stream) {
+      if (video.srcObject !== stream) {
+        video.srcObject = stream;
+      }
+      if (isLocal) {
+        video.muted = true;
+        video.defaultMuted = true;
+      } else {
+        video.muted = false;
+        video.defaultMuted = false;
+      }
+      const playPromise = video.play();
+      if (playPromise !== undefined) {
+        playPromise.catch((err) => {
+          if (err.name !== 'AbortError') {
+            console.warn('[VideoTile] play error:', err.message);
+          }
+        });
+      }
+    } else {
+      video.srcObject = null;
+    }
+  }, [stream, isLocal, hasVideo, trackRevision]);
 
   // Real-time audio activity detection via Web Audio API (Active Speaker)
   useEffect(() => {
@@ -200,7 +282,6 @@ export const ParticipantVideoTile = ({
     };
   }, [stream, isAudioMuted]);
 
-  const hasVideo = stream && !isVideoMuted && stream.getVideoTracks?.().some((t) => t.enabled && t.readyState === 'live');
   const isHost = role === 'HOST' || role === 'host';
   const isCoHost = role === 'CO_HOST' || role === 'co-host';
   const resolvedFit = fitMode || (isScreenSharing ? 'contain' : 'cover');
@@ -224,10 +305,11 @@ export const ParticipantVideoTile = ({
     >
       {/* WebRTC Video Stream */}
       <video
-        ref={videoRef}
+        ref={attachVideo}
         autoPlay
         playsInline
         muted={isLocal} // Always mute local video element to avoid audio feedback loop
+        onLoadedMetadata={() => videoRef.current?.play?.().catch(() => {})}
         className={`w-full h-full ${
           resolvedFit === 'contain' ? 'object-contain bg-black' : 'object-cover'
         } transition-opacity duration-300 ${
@@ -269,7 +351,7 @@ export const ParticipantVideoTile = ({
       )}
 
       {/* Top Left Status Badges: Pinned, Host, Co-Host, Screen Sharing, Raised Hand */}
-      <div className="absolute top-3 left-3 flex items-center gap-1.5 z-20 flex-wrap pointer-events-none">
+      <div className="absolute top-2 left-2 sm:top-3 sm:left-3 flex items-center gap-1 sm:gap-1.5 z-20 flex-wrap pointer-events-none">
         {isPinned && (
           <span className="bg-indigo-600/95 backdrop-blur-md text-white font-bold text-[10px] uppercase px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-md">
             <Pin className="w-3 h-3 fill-current rotate-45" />
@@ -307,7 +389,7 @@ export const ParticipantVideoTile = ({
       </div>
 
       {/* Top Right Badges & Controls: Network Quality, Mic Status, Pin Action */}
-      <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
+      <div className="absolute top-2 right-2 sm:top-3 sm:right-3 z-20 flex items-center gap-1 sm:gap-1.5">
         {/* Network Quality Badge */}
         {networkQuality && (
           <div
@@ -369,17 +451,17 @@ export const ParticipantVideoTile = ({
       </div>
 
       {/* Bottom Label Bar: Participant Display Name & Speaking Indicator */}
-      <div className="absolute bottom-3 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
-        <div className="flex items-center gap-2 max-w-[85%]">
+      <div className="absolute bottom-2 left-2 right-2 sm:bottom-3 sm:left-3 sm:right-3 z-20 flex items-center justify-between pointer-events-none">
+        <div className="flex items-center gap-1.5 sm:gap-2 max-w-[85%]">
           {isPip || isLocal ? (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 backdrop-blur-md shadow-md truncate">
+            <div className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 backdrop-blur-md shadow-md truncate">
               <span className="truncate">{name}</span>
-              <span className="text-[10px] text-indigo-400 font-normal shrink-0">(You)</span>
+              <span className="text-[9px] sm:text-[10px] text-indigo-400 font-normal shrink-0">(You)</span>
             </div>
           ) : (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-black/60 border border-white/10 text-white/95 backdrop-blur-md shadow-md truncate">
+            <div className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold bg-black/60 border border-white/10 text-white/95 backdrop-blur-md shadow-md truncate">
               {isSpeaking && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
+                <span className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-emerald-400 animate-ping shrink-0" />
               )}
               <span className="truncate">{name}</span>
             </div>

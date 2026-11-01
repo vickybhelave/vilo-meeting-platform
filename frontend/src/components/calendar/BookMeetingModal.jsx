@@ -155,6 +155,17 @@ export const BookMeetingModal = ({
     }
   };
 
+  const formatSlotTime = (slot) => {
+    if (slot?.time) return slot.time;
+    if (!slot?.start) return '';
+    try {
+      const d = new Date(slot.start);
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+    } catch {
+      return String(slot.start);
+    }
+  };
+
   const nowMs = Date.now();
   const slots = (availabilityData?.slots || []).filter((s) => {
     let slotStartTime;
@@ -163,7 +174,7 @@ export const BookMeetingModal = ({
     } else {
       slotStartTime = new Date(`${selectedDate}T${s.time || s.start}:00`).getTime();
     }
-    return slotStartTime > nowMs;
+    return slotStartTime > nowMs - 60000;
   });
   const availableSlots = slots.filter((s) => s.available);
   const busySlots = slots.filter((s) => !s.available);
@@ -288,9 +299,16 @@ export const BookMeetingModal = ({
               <label className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Select Time Slot
               </label>
-              <span className="text-xs text-slate-400">
-                {availableSlots.length} available
-              </span>
+              <div className="flex items-center gap-2">
+                {selectedSlot && (
+                  <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-900">
+                    Selected: {formatSlotTime(selectedSlot)}
+                  </span>
+                )}
+                <span className="text-xs text-slate-400">
+                  {availableSlots.length} available
+                </span>
+              </div>
             </div>
 
             {loadingSlots ? (
@@ -300,13 +318,16 @@ export const BookMeetingModal = ({
               </div>
             ) : slots.length === 0 ? (
               <div className="py-6 text-center text-slate-500 text-xs">
-                No slots configured for this day.
+                {selectedDate === todayStr
+                  ? 'No more available slots remaining for today. Please select tomorrow or another date.'
+                  : 'No slots configured for this day.'}
               </div>
             ) : (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto p-1">
+              <div className="grid grid-cols-2 min-[440px]:grid-cols-3 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto p-1">
                 {slots.map((slot, idx) => {
                   const isSelected =
                     selectedSlot?.start === slot.start && selectedSlot?.end === slot.end;
+                  const slotLabel = formatSlotTime(slot);
 
                   if (!slot.available) {
                     return (
@@ -315,7 +336,7 @@ export const BookMeetingModal = ({
                         title="Slot busy or outside working hours"
                         className="p-2 text-center text-xs font-medium rounded-xl bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-600 border border-slate-200/50 dark:border-slate-800 line-through cursor-not-allowed select-none"
                       >
-                        {slot.start}
+                        {slotLabel}
                       </div>
                     );
                   }
@@ -331,7 +352,7 @@ export const BookMeetingModal = ({
                           : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/20'
                       }`}
                     >
-                      {slot.start}
+                      {slotLabel}
                     </button>
                   );
                 })}

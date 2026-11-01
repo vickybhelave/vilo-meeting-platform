@@ -475,7 +475,7 @@ export const sendMeetingInvitationsEmail = async (meeting, recipients, host, opt
   if (results.total === 0) return results;
 
   // 2. Base URL & Join Link
-  const baseUrl = getBaseUrl();
+  const baseUrl = (options.baseUrl || getBaseUrl()).replace(/\/$/, '');
 
   let directJoinUrl = meeting.externalMeetingUrl;
   if (!directJoinUrl || meeting.meetingProvider === 'builtin') {

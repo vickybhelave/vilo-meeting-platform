@@ -16,12 +16,12 @@ export const validateEnvironment = () => {
   };
 
   // 1. Database Configuration
-  const mongoUri = (process.env.MONGO_URI || '').trim();
+  const mongoUri = (process.env.MONGODB_URI || process.env.MONGO_URI || '').trim();
   if (mongoUri) {
     if (mongoUri.startsWith('mongodb://') || mongoUri.startsWith('mongodb+srv://')) {
       diagnostics.database = 'MongoDB URI configured';
     } else {
-      logger.warn('[Env] MONGO_URI does not start with "mongodb://" or "mongodb+srv://". Please verify your connection string.');
+      logger.warn('[Env] MONGODB_URI does not start with "mongodb://" or "mongodb+srv://". Please verify your connection string.');
       diagnostics.database = 'MongoDB URI format warning';
     }
   }

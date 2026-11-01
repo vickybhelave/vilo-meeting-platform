@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { STORAGE_KEYS } from '../utils/constants.js';
+import { getValidatedRedirectUrl } from '../utils/urlValidator.js';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
@@ -23,7 +24,7 @@ api.interceptors.request.use(
   }
 );
 
-// Response interceptor: Handle 401s and standardize data response
+// Response interceptor: Handle 401s, clear invalid session, and preserve return path to meeting
 api.interceptors.response.use(
   (response) => {
     return response.data;
@@ -31,10 +32,21 @@ api.interceptors.response.use(
   (error) => {
     if (error.response && error.response.status === 401) {
       // Clear token if expired or unauthorized
-      if (!window.location.pathname.includes('/login')) {
+      if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
         localStorage.removeItem(STORAGE_KEYS.USER_DATA);
-        window.location.href = '/login';
+
+        const currentPath = window.location.pathname + window.location.search;
+        const validRedirect = getValidatedRedirectUrl(currentPath);
+
+        if (validRedirect) {
+          try {
+            sessionStorage.setItem('vilo_redirect_url', validRedirect);
+          } catch (e) {}
+          window.location.href = `/login?redirect=${encodeURIComponent(validRedirect)}`;
+        } else {
+          window.location.href = '/login';
+        }
       }
     }
     return Promise.reject(

@@ -1,7 +1,13 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { meetingService } from '../services/meetingService.js';
+import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
-export const useMeetingTranscription = (meetingId, userName = 'Participant') => {
+export const useMeetingTranscription = (
+  meetingId,
+  userName = 'Participant',
+  isAudioMuted = false,
+  participantNames = []
+) => {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcripts, setTranscripts] = useState([]);
   const [interimText, setInterimText] = useState('');
@@ -9,8 +15,38 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
 
   const recognitionRef = useRef(null);
   const isTranscribingRef = useRef(false);
+  const currentLangRef = useRef('en-IN');
+  const participantNamesRef = useRef(participantNames);
+  const broadcastCallbackRef = useRef(null);
+  const lastBroadcastTimeRef = useRef(0);
+  const broadcastTimerRef = useRef(null);
+  const restartTimerRef = useRef(null);
+  const isAudioMutedRef = useRef(isAudioMuted);
 
-  // Check Web Speech API support
+  useEffect(() => {
+    participantNamesRef.current = participantNames;
+  }, [participantNames]);
+
+  useEffect(() => {
+    isAudioMutedRef.current = isAudioMuted;
+    if (isAudioMuted && isTranscribingRef.current) {
+      // User is muted: abort active recognition session to avoid capturing system noises
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.onerror = null;
+          recognitionRef.current.abort();
+        } catch (e) {}
+        recognitionRef.current = null;
+      }
+      setInterimText('');
+    } else if (!isAudioMuted && isTranscribingRef.current && !recognitionRef.current) {
+      // User unmuted: auto-resume transcription immediately
+      restartRecognitionSession();
+    }
+  }, [isAudioMuted]);
+
+  // Check Web Speech API support across Chrome, Chromium, Edge, and Safari
   const SpeechRecognition =
     typeof window !== 'undefined'
       ? window.SpeechRecognition || window.webkitSpeechRecognition
@@ -18,100 +54,162 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
 
   const isSupported = Boolean(SpeechRecognition);
 
-  const startTranscription = useCallback((lang = 'en-US', onCaptionBroadcast = null) => {
-    setTranscriptionError('');
+  // Helper to safely tear down an existing recognition instance without triggering onend loop
+  const teardownActiveRecognition = () => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onstart = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.abort();
+      } catch (e) {}
+      recognitionRef.current = null;
+    }
+  };
 
-    if (!isSupported) {
-      setTranscriptionError(
-        'Speech-to-text requires Web Speech API (supported in Google Chrome, Chromium, Edge, Safari). No browser SpeechRecognition detected.'
-      );
-      return false;
+  // Helper to instantiate a brand NEW SpeechRecognition object (Chrome requires a fresh instance)
+  const restartRecognitionSession = useCallback(() => {
+    if (!isSupported || !isTranscribingRef.current || isAudioMutedRef.current) {
+      return;
     }
 
-    try {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch (e) {}
-      }
+    teardownActiveRecognition();
 
+    try {
       const recognition = new SpeechRecognition();
       recognitionRef.current = recognition;
 
+      // Real-time Low-Latency Configuration (interim results stream immediately as speech happens)
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = lang || 'en-US';
+      recognition.maxAlternatives = 1;
+      recognition.lang = currentLangRef.current || 'en-IN';
+
+      // Enhance recognition accuracy with meeting participant names & contextual vocabulary
+      const SpeechGrammarList = window.SpeechGrammarList || window.webkitSpeechGrammarList;
+      if (SpeechGrammarList) {
+        try {
+          const names = [userName, ...(participantNamesRef.current || [])]
+            .filter(Boolean)
+            .flatMap((n) => n.split(/\s+/))
+            .filter((n) => n.length > 2);
+          const uniqueVocab = [...new Set(['Keshav', 'Bhilaee', 'Vicky', 'Bhelave', 'Gondia', 'Maharashtra', ...names])];
+          if (uniqueVocab.length > 0) {
+            const grammar = `#JSGF V1.0; grammar names; public <name> = ${uniqueVocab.join(' | ')} ;`;
+            const speechRecognitionList = new SpeechGrammarList();
+            speechRecognitionList.addFromString(grammar, 1);
+            recognition.grammars = speechRecognitionList;
+          }
+        } catch (gErr) {
+          // Grammar is optional, proceed if unsupported in current browser
+        }
+      }
 
       recognition.onstart = () => {
         setIsTranscribing(true);
-        isTranscribingRef.current = true;
       };
 
       recognition.onresult = (event) => {
+        if (isAudioMutedRef.current) return;
+
         let currentInterim = '';
+        let finalChunk = '';
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
           const text = res[0]?.transcript?.trim();
-
           if (!text) continue;
 
           if (res.isFinal) {
-            const newEntry = {
-              id: 'ts_' + Date.now() + Math.random().toString(36).substring(2, 6),
-              speaker: userName || 'Speaker',
-              text,
-              timestamp: new Date().toISOString(),
-              language: lang || 'en-US',
-            };
-
-            if (typeof onCaptionBroadcast === 'function') {
-              onCaptionBroadcast(text, true, lang || 'en-US');
-            }
-
-            setTranscripts((prev) => {
-              const updated = [...prev, newEntry];
-              // Background persist to server
-              if (meetingId) {
-                meetingService.saveTranscripts(meetingId, [newEntry]).catch((err) => {
-                  console.warn('[Transcription] Auto-save notice:', err.message);
-                });
-              }
-              return updated;
-            });
-            setInterimText('');
+            finalChunk += (finalChunk ? ' ' : '') + text;
           } else {
             currentInterim += (currentInterim ? ' ' : '') + text;
-            if (typeof onCaptionBroadcast === 'function' && currentInterim) {
-              onCaptionBroadcast(currentInterim, false, lang || 'en-US');
-            }
           }
         }
 
-        setInterimText(currentInterim);
+        // Transliterate Hindi Devanagari speech into Roman Hinglish in real time
+        const processedFinal = transliterateHindiToHinglish(finalChunk);
+        const processedInterim = transliterateHindiToHinglish(currentInterim);
+
+        // 1. Process Finalized Sentence Chunk Immediately
+        if (processedFinal) {
+          const newEntry = {
+            id: 'ts_' + Date.now() + Math.random().toString(36).substring(2, 6),
+            speaker: userName || 'Speaker',
+            text: processedFinal,
+            timestamp: new Date().toISOString(),
+            language: currentLangRef.current || 'hi-IN',
+          };
+
+          // Cancel any pending throttled interim broadcast and send final immediately
+          if (broadcastTimerRef.current) {
+            clearTimeout(broadcastTimerRef.current);
+            broadcastTimerRef.current = null;
+          }
+          if (typeof broadcastCallbackRef.current === 'function') {
+            broadcastCallbackRef.current(processedFinal, true, currentLangRef.current || 'hi-IN');
+          }
+
+          setTranscripts((prev) => {
+            const updated = [...prev, newEntry];
+            if (meetingId) {
+              meetingService.saveTranscripts(meetingId, [newEntry]).catch((err) => {
+                console.warn('[Transcription] Auto-save notice:', err.message);
+              });
+            }
+            return updated;
+          });
+        }
+
+        // 2. Process Interim (Live While Speaking) with 0ms UI update & throttled broadcast
+        setInterimText(processedInterim);
+
+        if (processedInterim && typeof broadcastCallbackRef.current === 'function') {
+          const now = Date.now();
+          const timeSinceLast = now - lastBroadcastTimeRef.current;
+          if (timeSinceLast > 90) {
+            lastBroadcastTimeRef.current = now;
+            broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'hi-IN');
+          } else if (!broadcastTimerRef.current) {
+            broadcastTimerRef.current = setTimeout(() => {
+              broadcastTimerRef.current = null;
+              lastBroadcastTimeRef.current = Date.now();
+              if (broadcastCallbackRef.current && processedInterim) {
+                broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'hi-IN');
+              }
+            }, 90 - timeSinceLast);
+          }
+        }
       };
 
       recognition.onerror = (event) => {
-        if (event.error === 'no-speech') {
-          // Normal silence, don't crash
+        if (event.error === 'no-speech' || event.error === 'aborted') {
+          return;
+        }
+        if (event.error === 'network') {
+          console.warn('[Transcription] Web Speech network notice, auto-restarting...');
           return;
         }
         if (event.error === 'not-allowed') {
-          setTranscriptionError('Microphone permission was denied for speech recognition.');
+          setTranscriptionError('Microphone permission required for live speech recognition.');
         } else {
-          setTranscriptionError(`Speech recognition notice: ${event.error}`);
+          console.warn(`[Transcription] Speech recognition notice: ${event.error}`);
         }
       };
 
       recognition.onend = () => {
-        // If continuous was intended and user didn't explicitly stop, restart
-        if (isTranscribingRef.current) {
-          try {
-            recognition.start();
-          } catch (e) {
-            setIsTranscribing(false);
-            isTranscribingRef.current = false;
-          }
+        // Resilient auto-restart on speech pause or silence timeout by spawning a fresh instance
+        if (isTranscribingRef.current && !isAudioMutedRef.current) {
+          restartTimerRef.current = setTimeout(() => {
+            if (isTranscribingRef.current && !isAudioMutedRef.current) {
+              restartRecognitionSession();
+            }
+          }, 80);
         } else {
           setIsTranscribing(false);
         }
@@ -120,21 +218,54 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
       recognition.start();
       return true;
     } catch (err) {
-      console.warn('[Transcription] Start failed:', err);
-      setTranscriptionError(err.message || 'Failed to start speech recognition.');
-      setIsTranscribing(false);
-      isTranscribingRef.current = false;
+      console.warn('[Transcription] Session restart notice:', err.message);
+      if (isTranscribingRef.current && !isAudioMutedRef.current) {
+        restartTimerRef.current = setTimeout(() => {
+          if (isTranscribingRef.current && !isAudioMutedRef.current) {
+            restartRecognitionSession();
+          }
+        }, 300);
+      }
       return false;
     }
   }, [isSupported, meetingId, userName]);
 
+  const startTranscription = useCallback((lang = 'en-IN', onCaptionBroadcast = null) => {
+    setTranscriptionError('');
+    const targetLang = lang || 'en-IN';
+    currentLangRef.current = targetLang;
+    if (typeof onCaptionBroadcast === 'function') {
+      broadcastCallbackRef.current = onCaptionBroadcast;
+    }
+
+    if (!isSupported) {
+      setTranscriptionError(
+        'Speech-to-text requires Web Speech API (supported in Google Chrome, Chromium, Edge, Safari). No browser SpeechRecognition detected.'
+      );
+      return false;
+    }
+
+    isTranscribingRef.current = true;
+    setIsTranscribing(true);
+
+    return restartRecognitionSession();
+  }, [isSupported, restartRecognitionSession]);
+
+  const setLanguage = useCallback((lang) => {
+    if (!lang) return;
+    currentLangRef.current = lang;
+    if (isTranscribingRef.current && !isAudioMutedRef.current) {
+      restartRecognitionSession();
+    }
+  }, [restartRecognitionSession]);
+
   const stopTranscription = useCallback(() => {
     isTranscribingRef.current = false;
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch (e) {}
+    if (broadcastTimerRef.current) {
+      clearTimeout(broadcastTimerRef.current);
+      broadcastTimerRef.current = null;
     }
+    teardownActiveRecognition();
     setIsTranscribing(false);
     setInterimText('');
   }, []);
@@ -147,11 +278,11 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
   useEffect(() => {
     return () => {
       isTranscribingRef.current = false;
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch (e) {}
+      if (broadcastTimerRef.current) {
+        clearTimeout(broadcastTimerRef.current);
+        broadcastTimerRef.current = null;
       }
+      teardownActiveRecognition();
     };
   }, []);
 
@@ -164,8 +295,16 @@ export const useMeetingTranscription = (meetingId, userName = 'Participant') => 
     clearTranscriptionError: () => setTranscriptionError(''),
     startTranscription,
     stopTranscription,
+    setLanguage,
     clearTranscripts,
-    addExternalTranscript: (entry) => setTranscripts((prev) => [...prev, entry]),
+    addExternalTranscript: (entry) => {
+      if (!entry) return;
+      const cleanEntry = {
+        ...entry,
+        text: transliterateHindiToHinglish(entry.text || ''),
+      };
+      setTranscripts((prev) => [...prev, cleanEntry]);
+    },
   };
 };
 
