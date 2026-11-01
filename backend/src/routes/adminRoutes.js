@@ -9,6 +9,9 @@ import {
   deleteMeetingByAdmin,
   getPlatformSettings,
   updatePlatformSettings,
+  getAdminAppReleases,
+  updateAppReleaseByAdmin,
+  uploadAppInstallerFileByAdmin,
 } from '../controllers/adminController.js';
 import { protect, requireSuperAdmin } from '../middleware/authMiddleware.js';
 
@@ -33,5 +36,10 @@ router.delete('/meetings/:id', deleteMeetingByAdmin);
 // Platform Configuration
 router.get('/settings', getPlatformSettings);
 router.put('/settings', updatePlatformSettings);
+
+// App Releases & Downloads Management
+router.get('/downloads', getAdminAppReleases);
+router.put('/downloads/:id', updateAppReleaseByAdmin);
+router.post('/downloads/upload', uploadAppInstallerFileByAdmin);
 
 export default router;

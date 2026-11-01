@@ -9,6 +9,7 @@ import pollRoutes from './routes/pollRoutes.js';
 import analyticsRoutes from './routes/analyticsRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 import translationRoutes from './routes/translationRoutes.js';
+import downloadRoutes from './routes/downloadRoutes.js';
 import { notFound, errorHandler } from './middleware/errorMiddleware.js';
 import { getDbStatus } from './config/db.js';
 
@@ -50,6 +51,7 @@ app.use('/api/polls', pollRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/translation', translationRoutes);
+app.use('/api/downloads', downloadRoutes);
 
 // Error handling middleware (only intercepts unmatched /api routes)
 app.use('/api', notFound);

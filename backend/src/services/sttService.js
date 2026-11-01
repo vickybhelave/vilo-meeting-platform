@@ -360,3 +360,4 @@ export const validateTranscriptionCompleteness = ({ meetingId, transcripts = [],
     hasUnprocessedChunks: totalReceived > totalProcessed,
   };
 };
+

@@ -320,6 +320,17 @@ export const LoginPage = () => {
             </button>
           </div>
 
+          {/* Download Center Banner Link */}
+          <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/60 text-center">
+            <Link
+              to="/download"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-600 dark:text-purple-400 hover:text-purple-500 transition"
+            >
+              <span>Download Vilo for Windows, Android & iPhone</span>
+              <span>&rarr;</span>
+            </Link>
+          </div>
+
           {/* Footer Terms & Privacy */}
           <div className="mt-4 xs:mt-5 lg:mt-10 text-[11px] xs:text-xs text-slate-500 dark:text-slate-400 font-medium space-y-0.5 text-center">
             <p>By continuing, you agree to VILO's</p>

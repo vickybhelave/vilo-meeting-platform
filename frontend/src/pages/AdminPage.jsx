@@ -22,6 +22,13 @@ import {
   ExternalLink,
   Play,
   Music,
+  Download,
+  Smartphone,
+  Monitor,
+  Apple,
+  Upload,
+  Globe,
+  Edit3,
 } from 'lucide-react';
 import { adminService } from '../services/adminService.js';
 import { useAuth } from '../hooks/useAuth.js';
@@ -77,6 +84,14 @@ export const AdminPage = () => {
   // Live Sound Preview State for Super Admin
   const [activeSoundTest, setActiveSoundTest] = useState(null);
   const [soundPrefs, setSoundPrefs] = useState(() => soundService.loadPreferences());
+
+  // Download Center Releases
+  const [appReleases, setAppReleases] = useState([]);
+  const [totalDownloads, setTotalDownloads] = useState(0);
+  const [editingRelease, setEditingRelease] = useState(null);
+  const [uploadPlatform, setUploadPlatform] = useState('windows');
+  const [uploadFile, setUploadFile] = useState(null);
+  const [uploadVersion, setUploadVersion] = useState('1.2.0');
 
   useEffect(() => {
     const unsub = soundService.subscribe((newPrefs) => {
@@ -181,11 +196,100 @@ export const AdminPage = () => {
     }
   }, []);
 
+  const fetchDownloads = useCallback(async () => {
+    try {
+      const res = await adminService.getAppReleases();
+      if (res?.data?.releases) {
+        setAppReleases(res.data.releases);
+        setTotalDownloads(res.data.totalDownloads || 0);
+      } else if (res?.releases) {
+        setAppReleases(res.releases);
+        setTotalDownloads(res.totalDownloads || 0);
+      }
+    } catch (err) {
+      console.error('Failed to fetch downloads:', err);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
-    await Promise.all([fetchOverview(), fetchUsers(), fetchMeetings(), fetchSettings()]);
+    await Promise.all([fetchOverview(), fetchUsers(), fetchMeetings(), fetchSettings(), fetchDownloads()]);
     setLoading(false);
-  }, [fetchOverview, fetchUsers, fetchMeetings, fetchSettings]);
+  }, [fetchOverview, fetchUsers, fetchMeetings, fetchSettings, fetchDownloads]);
+
+  const handleUpdateRelease = async (release) => {
+    try {
+      setActionLoading(true);
+      await adminService.updateAppRelease(release._id, {
+        version: release.version,
+        title: release.title,
+        description: release.description,
+        fileUrl: release.fileUrl,
+        fileName: release.fileName,
+        fileSize: release.fileSize,
+        minOsVersion: release.minOsVersion,
+        isPublished: release.isPublished,
+        releaseNotes: Array.isArray(release.releaseNotes)
+          ? release.releaseNotes
+          : (release.releaseNotes || '').toString().split('\n').filter(Boolean),
+      });
+      showFeedback('success', `Updated release for ${release.platform} (v${release.version})`);
+      setEditingRelease(null);
+      fetchDownloads();
+    } catch (err) {
+      showFeedback('error', err.response?.data?.message || 'Failed to update release');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleTogglePublishRelease = async (release) => {
+    try {
+      setActionLoading(true);
+      const newStatus = !release.isPublished;
+      await adminService.updateAppRelease(release._id, { isPublished: newStatus });
+      showFeedback('success', `${release.platform} release ${newStatus ? 'published' : 'unpublished'}`);
+      fetchDownloads();
+    } catch (err) {
+      showFeedback('error', 'Failed to toggle publication status');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleUploadInstaller = async (e) => {
+    e.preventDefault();
+    if (!uploadFile) {
+      showFeedback('error', 'Please choose an installer file to upload');
+      return;
+    }
+    try {
+      setActionLoading(true);
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const base64 = reader.result.split(',')[1];
+          await adminService.uploadAppInstaller({
+            platform: uploadPlatform,
+            fileName: uploadFile.name,
+            fileBase64: base64,
+            version: uploadVersion || '1.2.0',
+          });
+          showFeedback('success', `Installer for ${uploadPlatform} uploaded and published successfully!`);
+          setUploadFile(null);
+          fetchDownloads();
+        } catch (err) {
+          showFeedback('error', err.response?.data?.message || 'Failed to upload installer file');
+        } finally {
+          setActionLoading(false);
+        }
+      };
+      reader.readAsDataURL(uploadFile);
+    } catch (err) {
+      showFeedback('error', 'Failed to read file');
+      setActionLoading(false);
+    }
+  };
 
   useEffect(() => {
     loadAll();
@@ -341,6 +445,7 @@ export const AdminPage = () => {
           { id: 'overview', label: 'Platform Overview', icon: Server },
           { id: 'users', label: 'User Directory', icon: Users, badge: users.length },
           { id: 'meetings', label: 'Platform Meetings', icon: Video, badge: meetings.length },
+          { id: 'downloads', label: 'Download Center', icon: Download, badge: appReleases.length },
           { id: 'settings', label: 'Platform & Sounds', icon: Sliders },
           { id: 'system', label: 'Security & Health', icon: ShieldCheck },
         ].map((tab) => {
@@ -691,6 +796,315 @@ export const AdminPage = () => {
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: DOWNLOAD CENTER MANAGEMENT */}
+      {activeTab === 'downloads' && (
+        <div className="space-y-6 animate-fadeIn">
+          {/* Downloads KPI Metrics */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Downloads</span>
+                <Download className="w-4 h-4" />
+              </div>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">
+                {totalDownloads.toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">Across all desktop & mobile platforms</p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="flex items-center justify-between text-blue-500 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Windows Clients</span>
+                <Monitor className="w-4 h-4" />
+              </div>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">
+                {(appReleases.find((r) => r.platform === 'windows')?.downloadCount || 0).toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">v{appReleases.find((r) => r.platform === 'windows')?.version || '1.2.0'} installer</p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="flex items-center justify-between text-emerald-500 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Android APKs</span>
+                <Smartphone className="w-4 h-4" />
+              </div>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">
+                {(appReleases.find((r) => r.platform === 'android')?.downloadCount || 0).toLocaleString()}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">Direct APK & AAB package</p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
+              <div className="flex items-center justify-between text-amber-500 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Active Platforms</span>
+                <Globe className="w-4 h-4" />
+              </div>
+              <p className="text-2xl font-black text-slate-900 dark:text-white">
+                {appReleases.filter((r) => r.isPublished).length} / {appReleases.length || 4}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">Published distribution channels</p>
+            </div>
+          </div>
+
+          {/* Platform Releases Management */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Platform Application Releases</h3>
+                <p className="text-xs text-slate-500">Manage download links, published versions, and release notes for all client applications.</p>
+              </div>
+              <a
+                href="/download"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
+              >
+                <span>Preview Download Center</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {appReleases.map((rel) => {
+                const isEditing = editingRelease?._id === rel._id;
+                const currentRel = isEditing ? editingRelease : rel;
+
+                const getIcon = (p) => {
+                  switch (p) {
+                    case 'windows': return <Monitor className="w-5 h-5 text-blue-500" />;
+                    case 'android': return <Smartphone className="w-5 h-5 text-emerald-500" />;
+                    case 'ios': return <Apple className="w-5 h-5 text-slate-200" />;
+                    default: return <Globe className="w-5 h-5 text-indigo-500" />;
+                  }
+                };
+
+                return (
+                  <div
+                    key={rel._id || rel.platform}
+                    className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800">
+                          {getIcon(rel.platform)}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="text-sm font-bold text-slate-900 dark:text-white capitalize">
+                              {rel.platform} Application
+                            </h4>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                              v{currentRel.version}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            {rel.fileName || `${rel.platform} package`} • {rel.fileSize || 'N/A'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePublishRelease(rel)}
+                          disabled={actionLoading}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                            rel.isPublished
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-slate-500/15 text-slate-400 border border-slate-500/30'
+                          }`}
+                        >
+                          {rel.isPublished ? 'Published' : 'Draft'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingRelease(isEditing ? null : { ...rel })}
+                          className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                          title="Edit Release Details"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isEditing ? (
+                      <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">Version Number</label>
+                          <input
+                            type="text"
+                            value={editingRelease.version || ''}
+                            onChange={(e) => setEditingRelease({ ...editingRelease, version: e.target.value })}
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">File Name</label>
+                          <input
+                            type="text"
+                            value={editingRelease.fileName || ''}
+                            onChange={(e) => setEditingRelease({ ...editingRelease, fileName: e.target.value })}
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">Download URL or Path</label>
+                          <input
+                            type="text"
+                            value={editingRelease.fileUrl || ''}
+                            onChange={(e) => setEditingRelease({ ...editingRelease, fileUrl: e.target.value })}
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">File Size Label</label>
+                          <input
+                            type="text"
+                            value={editingRelease.fileSize || ''}
+                            onChange={(e) => setEditingRelease({ ...editingRelease, fileSize: e.target.value })}
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-400 mb-1">Release Notes (one per line)</label>
+                          <textarea
+                            rows={3}
+                            value={
+                              Array.isArray(editingRelease.releaseNotes)
+                                ? editingRelease.releaseNotes.join('\n')
+                                : editingRelease.releaseNotes || ''
+                            }
+                            onChange={(e) =>
+                              setEditingRelease({
+                                ...editingRelease,
+                                releaseNotes: e.target.value.split('\n'),
+                              })
+                            }
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-sans"
+                          />
+                        </div>
+                        <div className="flex justify-end gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingRelease(null)}
+                            className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-xs font-semibold hover:opacity-80"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateRelease(editingRelease)}
+                            disabled={actionLoading}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>Save Changes</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                        <div className="flex items-center justify-between text-slate-500">
+                          <span>Downloads Count</span>
+                          <span className="font-bold text-slate-900 dark:text-white font-mono">
+                            {(rel.downloadCount || 0).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-slate-500">
+                          <span>Minimum OS Requirement</span>
+                          <span className="font-mono">{rel.minOsVersion || 'Any standard'}</span>
+                        </div>
+                        {rel.releaseNotes && rel.releaseNotes.length > 0 && (
+                          <div className="space-y-1">
+                            <span className="text-[11px] font-semibold text-slate-400">Release Highlights:</span>
+                            <ul className="list-disc list-inside text-[11px] text-slate-400 space-y-0.5">
+                              {rel.releaseNotes.slice(0, 2).map((note, idx) => (
+                                <li key={idx} className="truncate">{note}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        <div className="pt-2 flex items-center justify-between gap-2">
+                          <a
+                            href={rel.fileUrl ? (rel.fileUrl.startsWith('http') ? rel.fileUrl : rel.fileUrl) : `/api/downloads/${rel.platform}/file`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-indigo-500 hover:text-indigo-400 text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <span>Test Download Link</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <span className="text-[10px] text-slate-500">
+                            Updated {new Date(rel.releaseDate || Date.now()).toLocaleDateString()}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Super Admin Installer Upload Utility */}
+          <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 font-bold text-sm">
+              <Upload className="w-4 h-4" />
+              <span>Deploy New Installer Binary Package</span>
+            </div>
+            <p className="text-xs text-slate-500">
+              Upload compiled desktop setup executables (.exe) or Android APK packages (.apk). The system automatically saves them to the public downloads store, recalculates checksums, and updates the release record.
+            </p>
+
+            <form onSubmit={handleUploadInstaller} className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Target Platform</label>
+                <select
+                  value={uploadPlatform}
+                  onChange={(e) => setUploadPlatform(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                >
+                  <option value="windows">Windows (.exe installer)</option>
+                  <option value="android">Android (.apk package)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Release Version</label>
+                <input
+                  type="text"
+                  placeholder="e.g. 1.2.0"
+                  value={uploadVersion}
+                  onChange={(e) => setUploadVersion(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Binary File</label>
+                <input
+                  type="file"
+                  accept=".exe,.apk,.zip,.msi"
+                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                  className="w-full text-xs text-slate-400 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-600 file:text-white hover:file:bg-indigo-700 cursor-pointer"
+                />
+              </div>
+
+              <div className="md:col-span-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={actionLoading || !uploadFile}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{actionLoading ? 'Uploading & Distributing...' : 'Upload & Publish Package'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

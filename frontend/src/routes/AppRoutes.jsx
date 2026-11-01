@@ -17,6 +17,8 @@ import CalendarPage from '../pages/CalendarPage.jsx';
 import AnalyticsPage from '../pages/AnalyticsPage.jsx';
 import AdminPage from '../pages/AdminPage.jsx';
 import MeetingSummaryPage from '../pages/MeetingSummaryPage.jsx';
+import DownloadPage from '../pages/DownloadPage.jsx';
+import DirectDownloadPage from '../pages/DirectDownloadPage.jsx';
 import SuperAdminRoute from './SuperAdminRoute.jsx';
 import NotFoundPage from '../pages/NotFoundPage.jsx';
 import { useAuth } from '../hooks/useAuth.js';
@@ -49,6 +51,13 @@ export const AppRoutes = () => {
       >
         <Route index element={<LoginPage />} />
       </Route>
+
+      {/* Public Multi-Platform Download Center Routes */}
+      <Route path="/download" element={<DownloadPage />} />
+      <Route path="/download/windows" element={<DirectDownloadPage defaultPlatform="windows" />} />
+      <Route path="/download/android" element={<DirectDownloadPage defaultPlatform="android" />} />
+      <Route path="/download/ios" element={<DirectDownloadPage defaultPlatform="ios" />} />
+      <Route path="/download/:platform" element={<DirectDownloadPage />} />
 
       {/* Protected Meeting Room Routes (Requires authenticated Google session) */}
       <Route

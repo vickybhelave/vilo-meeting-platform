@@ -74,6 +74,30 @@ export const adminService = {
     const res = await api.put('/admin/settings', settingsData);
     return res?.data?.settings || res?.settings;
   },
+
+  /**
+   * Super Admin: Get all App Releases
+   */
+  async getAppReleases() {
+    const res = await api.get('/admin/downloads');
+    return res?.data || res;
+  },
+
+  /**
+   * Super Admin: Update App Release
+   */
+  async updateAppRelease(releaseId, releaseData) {
+    const res = await api.put(`/admin/downloads/${releaseId}`, releaseData);
+    return res?.data?.release || res?.release || res;
+  },
+
+  /**
+   * Super Admin: Upload App Installer
+   */
+  async uploadAppInstaller(uploadData) {
+    const res = await api.post('/admin/downloads/upload', uploadData);
+    return res?.data || res;
+  },
 };
 
 export default adminService;

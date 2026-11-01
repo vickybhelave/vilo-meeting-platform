@@ -3,6 +3,10 @@ import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import Notification from '../models/Notification.js';
 import Invitation from '../models/Invitation.js';
 import PlatformSettings, { inMemoryPlatformSettings } from '../models/PlatformSettings.js';
+import AppRelease, { inMemoryAppReleases } from '../models/AppRelease.js';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
 import { getDbStatus } from '../config/db.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 import { getSuperAdminEmail } from '../services/authService.js';
@@ -422,6 +426,156 @@ export const updatePlatformSettings = async (req, res, next) => {
     Object.assign(inMemoryPlatformSettings, update);
     return successResponse(res, 'Platform settings updated successfully (in-memory)', {
       settings: inMemoryPlatformSettings,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Super Admin: Get all App Releases with download counts & stats
+ * @route   GET /api/admin/downloads
+ * @access  Private (Super Admin only)
+ */
+export const getAdminAppReleases = async (req, res, next) => {
+  try {
+    const { connected } = getDbStatus();
+    let releases = [];
+
+    if (connected) {
+      releases = await AppRelease.find().sort({ platform: 1, releaseDate: -1 }).lean();
+    }
+
+    if (!releases || releases.length === 0) {
+      releases = inMemoryAppReleases;
+    }
+
+    const totalDownloads = releases.reduce((sum, r) => sum + (r.downloadCount || 0), 0);
+
+    return successResponse(res, 'Admin app releases retrieved', {
+      releases,
+      totalDownloads,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Super Admin: Update an App Release (version, releaseNotes, fileUrl, isPublished)
+ * @route   PUT /api/admin/downloads/:id
+ * @access  Private (Super Admin only)
+ */
+export const updateAppReleaseByAdmin = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const {
+      version,
+      title,
+      description,
+      releaseNotes,
+      fileUrl,
+      fileName,
+      fileSize,
+      minOsVersion,
+      isPublished,
+      isLatest,
+    } = req.body;
+
+    const { connected } = getDbStatus();
+
+    const updateFields = {};
+    if (version !== undefined) updateFields.version = version;
+    if (title !== undefined) updateFields.title = title;
+    if (description !== undefined) updateFields.description = description;
+    if (releaseNotes !== undefined) updateFields.releaseNotes = Array.isArray(releaseNotes) ? releaseNotes : [releaseNotes];
+    if (fileUrl !== undefined) updateFields.fileUrl = fileUrl;
+    if (fileName !== undefined) updateFields.fileName = fileName;
+    if (fileSize !== undefined) updateFields.fileSize = fileSize;
+    if (minOsVersion !== undefined) updateFields.minOsVersion = minOsVersion;
+    if (isPublished !== undefined) updateFields.isPublished = Boolean(isPublished);
+    if (isLatest !== undefined) updateFields.isLatest = Boolean(isLatest);
+
+    let updatedRelease = null;
+
+    if (connected) {
+      updatedRelease = await AppRelease.findByIdAndUpdate(
+        id,
+        { $set: updateFields },
+        { new: true }
+      );
+    }
+
+    if (!updatedRelease) {
+      const idx = inMemoryAppReleases.findIndex((r) => r._id === id || r.platform === id);
+      if (idx !== -1) {
+        Object.assign(inMemoryAppReleases[idx], updateFields);
+        updatedRelease = inMemoryAppReleases[idx];
+      }
+    }
+
+    if (!updatedRelease) {
+      return errorResponse(res, 'Release record not found', 404);
+    }
+
+    logger.info(`Super Admin updated app release for ${updatedRelease.platform} (v${updatedRelease.version})`);
+    return successResponse(res, 'App release updated successfully', { release: updatedRelease });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Super Admin: Upload an App Installer file (.exe, .apk)
+ * @route   POST /api/admin/downloads/upload
+ * @access  Private (Super Admin only)
+ */
+export const uploadAppInstallerFileByAdmin = async (req, res, next) => {
+  try {
+    const { platform, fileName, fileBase64, version } = req.body;
+
+    if (!platform || !fileBase64 || !fileName) {
+      return errorResponse(res, 'Platform, fileName, and fileBase64 data are required', 400);
+    }
+
+    const fileBuffer = Buffer.from(fileBase64, 'base64');
+    const targetDirs = [
+      path.resolve('./public/downloads'),
+      path.resolve('./frontend/public/downloads'),
+    ];
+
+    for (const dir of targetDirs) {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, fileName), fileBuffer);
+    }
+
+    const sizeMb = (fileBuffer.length / (1024 * 1024)).toFixed(1) + ' MB';
+    const sha256 = crypto.createHash('sha256').update(fileBuffer).digest('hex');
+
+    // Update release entry
+    const { connected } = getDbStatus();
+    const update = {
+      version: version || '1.2.0',
+      fileName,
+      fileUrl: `/downloads/${fileName}`,
+      fileSize: sizeMb,
+      fileSizeBytes: fileBuffer.length,
+      sha256,
+      releaseDate: new Date(),
+    };
+
+    if (connected) {
+      await AppRelease.findOneAndUpdate({ platform }, { $set: update }, { upsert: true });
+    } else {
+      const mem = inMemoryAppReleases.find((r) => r.platform === platform);
+      if (mem) Object.assign(mem, update);
+    }
+
+    logger.info(`Super Admin uploaded new installer for ${platform}: ${fileName} (${sizeMb})`);
+    return successResponse(res, 'Installer uploaded and published successfully', {
+      fileName,
+      fileSize: sizeMb,
+      sha256,
     });
   } catch (error) {
     next(error);

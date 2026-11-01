@@ -14,6 +14,7 @@ import {
   Shield,
   ShieldCheck,
   BarChart3,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from './UserAvatar.jsx';
@@ -40,6 +41,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
   ];
 
   const prefLinks = [
+    { name: 'Download App', path: '/download', icon: Download },
     { name: 'Settings', path: '/settings', icon: Settings },
   ];
 

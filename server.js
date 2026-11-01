@@ -33,6 +33,14 @@ async function startServer() {
   initFirebaseAdmin();
   await connectDB();
 
+  // Ensure default app releases exist
+  try {
+    const { ensureDefaultAppReleasesSeeded } = await import('./backend/src/controllers/downloadController.js');
+    await ensureDefaultAppReleasesSeeded();
+  } catch (seedErr) {
+    console.warn('[App Releases] Startup seed note:', seedErr.message);
+  }
+
   // Idempotently backfill & sync user directory
   try {
     const { migrateAndSyncUsers } = await import('./backend/src/utils/migrateUsers.js');

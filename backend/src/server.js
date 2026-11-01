@@ -26,6 +26,14 @@ const startServer = async () => {
   // Connect to MongoDB
   await connectDB();
 
+  // Ensure default app releases exist
+  try {
+    const { ensureDefaultAppReleasesSeeded } = await import('./controllers/downloadController.js');
+    await ensureDefaultAppReleasesSeeded();
+  } catch (seedErr) {
+    logger.warn(`[App Releases] Seeding error notice: ${seedErr.message}`);
+  }
+
   // Idempotently backfill & sync user directory
   try {
     const { migrateAndSyncUsers } = await import('./utils/migrateUsers.js');
