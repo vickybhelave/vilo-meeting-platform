@@ -84,8 +84,9 @@ export const DEFAULT_APP_RELEASES = [
     ],
     fileUrl: '/downloads/vilo-setup-1.2.0.exe',
     fileName: 'vilo-setup-1.2.0.exe',
-    fileSize: '68.5 MB',
-    fileSizeBytes: 71827456,
+    fileSize: '84.2 MB',
+    fileSizeBytes: 84175139,
+    sha256: '232d2073a890c759e6e82ebee9dfcebe0ff5abad7b2cac6fe70ad084dd137ebb',
     minOsVersion: 'Windows 10 / 11 (64-bit)',
     isPublished: true,
     isLatest: true,
@@ -143,3 +144,4 @@ export let inMemoryAppReleases = [...DEFAULT_APP_RELEASES];
 const AppRelease = mongoose.models.AppRelease || mongoose.model('AppRelease', appReleaseSchema);
 
 export default AppRelease;
+

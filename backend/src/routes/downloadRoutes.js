@@ -13,3 +13,4 @@ router.get('/:platform/file', streamPlatformInstallerFile);
 router.get('/:platform', getPlatformRelease);
 
 export default router;
+

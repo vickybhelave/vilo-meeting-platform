@@ -11,7 +11,11 @@
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "node --check server.js && node --check backend/src/server.js"
+    "lint": "node --check server.js && node --check backend/src/server.js",
+    "electron:build": "npm --prefix electron run dist",
+    "electron:dir": "npm --prefix electron run pack",
+    "electron:start": "npm --prefix electron start",
+    "electron:package": "npm run build --prefix frontend && npm --prefix electron run dist:all"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

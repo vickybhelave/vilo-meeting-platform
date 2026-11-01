@@ -51,7 +51,7 @@ export const DownloadPage = () => {
             version: '1.2.0',
             title: 'Vilo for Windows',
             description: 'Standalone desktop meeting app for Windows 10 & 11 with system audio, floating window, and auto-updates.',
-            fileSize: '68.5 MB',
+            fileSize: '84.2 MB',
             fileName: 'vilo-setup-1.2.0.exe',
             minOsVersion: 'Windows 10 / 11 (64-bit)',
             releaseNotes: [
@@ -571,3 +571,4 @@ export const DownloadPage = () => {
 };
 
 export default DownloadPage;
+

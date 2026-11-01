@@ -82,7 +82,7 @@ export const DirectDownloadPage = ({ defaultPlatform = '' }) => {
             <div className="p-6 rounded-3xl bg-slate-900 border border-slate-800 space-y-4 max-w-lg mx-auto text-center">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span>File: <strong>vilo-setup-1.2.0.exe</strong></span>
-                <span>Size: <strong>68.5 MB</strong></span>
+                <span>Size: <strong>84.2 MB</strong></span>
               </div>
 
               <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
@@ -298,3 +298,4 @@ export const DirectDownloadPage = ({ defaultPlatform = '' }) => {
 };
 
 export default DirectDownloadPage;
+

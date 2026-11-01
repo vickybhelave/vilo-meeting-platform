@@ -11,6 +11,13 @@ export function buildWindowsInstallerExe(outputPath, version = '1.2.0') {
   const dir = path.dirname(outputPath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
+  // Use real production Electron NSIS installer if generated
+  const productionBinary = path.resolve('./dist-electron/vilo-setup-1.2.0.exe');
+  if (fs.existsSync(productionBinary)) {
+    fs.copyFileSync(productionBinary, outputPath);
+    return;
+  }
+
   // 1. DOS Header (64 bytes)
   const dosHeader = Buffer.alloc(64);
   dosHeader.write('MZ', 0); // e_magic
@@ -298,3 +305,4 @@ function crc32(buf) {
   }
   return (crc ^ 0xffffffff) >>> 0;
 }
+
