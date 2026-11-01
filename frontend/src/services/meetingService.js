@@ -89,6 +89,16 @@ export const meetingService = {
     return res.data?.transcripts || res.transcripts || [];
   },
 
+  async transcribeAudioChunk(meetingId, chunkData) {
+    const res = await api.post(`/meetings/${meetingId}/transcribe-chunk`, chunkData);
+    return res.data || res;
+  },
+
+  async validateTranscription(meetingId) {
+    const res = await api.get(`/meetings/${meetingId}/transcription-validation`);
+    return res.data || res;
+  },
+
   async generateAiSummary(meetingId, data = {}) {
     const payload = typeof data === 'string' ? { transcriptText: data } : data;
     const res = await api.post(`/meetings/${meetingId}/ai-summary`, payload);

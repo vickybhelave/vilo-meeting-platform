@@ -30,7 +30,8 @@ import {
   Flame,
   Award,
   AlertCircle,
-  UserCheck
+  UserCheck,
+  HelpCircle
 } from 'lucide-react';
 import { meetingService } from '../services/meetingService.js';
 import { useAuth } from '../hooks/useAuth.js';
@@ -525,6 +526,19 @@ export const MeetingSummaryPage = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fadeIn">
             {/* Left 2 Cols: Executive Overview, Key Points, Decisions */}
             <div className="lg:col-span-2 space-y-6">
+              {/* Completeness & Validation Banner */}
+              {aiSummary?.validation && (
+                <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Summary Accuracy Validated ({aiSummary.validation.completenessScore}% Audio Completeness)</span>
+                  </div>
+                  <span className="text-emerald-700 dark:text-emerald-400 text-[11px] font-medium">
+                    {aiSummary.validation.uniqueSpeakersCount} speakers analyzed
+                  </span>
+                </div>
+              )}
+
               {/* Executive Overview Card */}
               <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
                 <div className="flex items-center justify-between">
@@ -625,6 +639,28 @@ export const MeetingSummaryPage = () => {
                   <p className="text-xs text-slate-400">No explicit decisions recorded.</p>
                 )}
               </div>
+
+              {/* Questions & Unresolved Issues Card */}
+              {aiSummary?.questions?.length > 0 && (
+                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
+                      <HelpCircle className="w-4 h-4" />
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      Questions & Unresolved Issues
+                    </h3>
+                  </div>
+                  <ul className="space-y-2.5">
+                    {aiSummary.questions.map((q, idx) => (
+                      <li key={idx} className="flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
+                        <span className="text-amber-500 font-bold shrink-0 mt-0.5">•</span>
+                        <span>{q}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
 
             {/* Right Col: Next Steps & Immediate Action Items Preview */}
@@ -767,9 +803,19 @@ export const MeetingSummaryPage = () => {
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-slate-900 dark:text-white">
-                            {t.speaker || 'Participant'}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {t.speaker || 'Participant'}
+                            </span>
+                            {t.language && (
+                              <span className="text-[9px] uppercase px-1.5 py-0.2 rounded bg-purple-50 dark:bg-purple-950 text-purple-600 dark:text-purple-400 font-semibold">
+                                {t.language === 'hi' ? 'Hindi' : t.language === 'mr' ? 'Marathi' : t.language === 'bho' ? 'Bhojpuri' : t.language === 'hinglish' ? 'Hinglish' : t.language === 'en' ? 'English' : t.language}
+                              </span>
+                            )}
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-medium">
+                              Verbatim
+                            </span>
+                          </div>
                           <button
                             type="button"
                             onClick={(e) => {

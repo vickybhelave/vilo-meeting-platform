@@ -2216,6 +2216,16 @@ export const useWebRTC = () => {
         });
       }
     },
+    sendAudioChunk: (chunkData, ackCallback) => {
+      const mid = activeMeetingIdRef.current || activeMeetingId;
+      if (socketRef.current && mid && chunkData?.audioBase64) {
+        socketRef.current.emit(
+          'transcript:audio-chunk',
+          { meetingId: mid, ...chunkData },
+          ackCallback
+        );
+      }
+    },
     requestTranscriptHistory: () => {
       const mid = activeMeetingIdRef.current || activeMeetingId;
       if (socketRef.current && mid) {

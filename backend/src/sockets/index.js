@@ -26,6 +26,7 @@ import {
   checkAndExpirePolls,
 } from '../services/pollService.js';
 import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
+import { transcribeAudioChunk } from '../services/sttService.js';
 import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 // Heartbeat configuration
@@ -1955,6 +1956,88 @@ export const initializeSockets = (io) => {
 
       // 3. Broadcast verbatim transcript to all room participants
       emitToRoom(mid, 'transcript:new', segment, true);
+    });
+
+    // Live Audio Chunk Stream from participant (Multilingual Indian Speech Recognition)
+    socket.on('transcript:audio-chunk', async (data, ackCallback) => {
+      const mid = data?.meetingId || currentMeetingId;
+      if (!mid || !data?.audioBase64) {
+        if (typeof ackCallback === 'function') ackCallback({ success: false, error: 'Missing audio data' });
+        return;
+      }
+
+      const roomState = activeMeetingRooms.get(mid);
+      const caller = roomState?.participants?.get(socket.id);
+      const name = data.speaker || caller?.name || caller?.user?.name || 'Participant';
+      const uid = data.speakerId || caller?.userId || caller?.user?.firebaseUid || socket.id;
+
+      try {
+        const audioBuffer = Buffer.from(data.audioBase64, 'base64');
+        const segment = await transcribeAudioChunk({
+          meetingId: mid,
+          audioBuffer,
+          mimeType: data.mimeType || 'audio/webm',
+          speakerName: name,
+          speakerId: uid,
+          chunkId: data.chunkId,
+          sequenceIndex: data.sequenceIndex || 0,
+          timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
+          languageHint: data.languageHint || 'multilingual',
+        });
+
+        if (segment && segment.text) {
+          const finalSegment = {
+            id: segment.id,
+            speaker: segment.speaker,
+            speakerId: segment.speakerId,
+            text: segment.text,
+            timestamp: segment.timestamp,
+            language: segment.language || 'auto',
+            engine: segment.engine || 'multimodal',
+            chunkId: segment.id,
+            sequenceIndex: segment.sequenceIndex || 0,
+            isVerbatim: true,
+          };
+
+          // 1. Save to MongoDB
+          const { connected } = getDbStatus();
+          if (connected) {
+            await Meeting.findOneAndUpdate(
+              {
+                $or: [{ meetingId: mid }, { meetingCode: mid }],
+                'transcripts.id': { $ne: finalSegment.id },
+              },
+              { $push: { transcripts: finalSegment } }
+            );
+          }
+
+          // 2. Save to In-Memory
+          const memMeeting = inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid);
+          if (memMeeting) {
+            if (!memMeeting.transcripts) memMeeting.transcripts = [];
+            if (!memMeeting.transcripts.some((t) => t.id === finalSegment.id)) {
+              memMeeting.transcripts.push(finalSegment);
+            }
+          }
+
+          // 3. Broadcast verbatim transcript to all room participants
+          emitToRoom(mid, 'transcript:new', finalSegment, true);
+
+          if (typeof ackCallback === 'function') {
+            ackCallback({ success: true, segment: finalSegment });
+          }
+        } else {
+          // Silence or non-speech
+          if (typeof ackCallback === 'function') {
+            ackCallback({ success: true, isSilence: true, chunkId: data.chunkId });
+          }
+        }
+      } catch (err) {
+        logger.error(`[Socket STT Chunk] Error processing chunk ${data.chunkId}: ${err.message}`);
+        if (typeof ackCallback === 'function') {
+          ackCallback({ success: false, error: err.message, retryable: true, chunkId: data.chunkId });
+        }
+      }
     });
 
     // Request transcript history for late joiners or reconnected users

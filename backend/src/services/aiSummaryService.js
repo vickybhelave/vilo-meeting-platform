@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { logger } from '../utils/logger.js';
+import { validateTranscriptionCompleteness } from './sttService.js';
 
 /**
  * Format raw seconds to MM:SS string
@@ -261,14 +262,21 @@ export const generateMeetingAiSummaryService = async ({
       const prompt = `You are an elite AI executive meeting assistant. Analyze the following actual meeting transcript for the meeting titled "${title}".
 Participants involved: ${participantNames || 'Listed in conversation'}.
 
+MULTILINGUAL INSTRUCTION:
+The transcript contains authentic spoken dialogue which may be in English, Hindi, Marathi, Bhojpuri, or Hinglish (code-mixed).
+Understand all spoken languages deeply and accurately.
+Generate a structured, professional, clear English summary that accurately synthesizes all participants' input.
+
 CONVERSATION TRANSCRIPT:
 ${formattedTranscriptText}
 
 INSTRUCTIONS:
 1. Extract strictly factual information directly from what was said in the transcript.
-2. IMPORTANT: Never invent fake tasks, participants, decisions, or deadlines. Extract information exclusively from the actual meeting transcript. If a deadline is not explicitly mentioned, you MUST set deadline to "Not specified".
-3. Assign action items only to participants mentioned in the dialogue or assign to "Unassigned" if unspecified.
-4. Output structured JSON matching the requested schema.`;
+2. PRESERVE TECHNICAL DETAILS: Preserve all exact names, numbers, metrics, dates, and technical terms mentioned.
+3. IMPORTANT: Never invent fake tasks, participants, decisions, or deadlines. Extract information exclusively from the actual meeting transcript. If a deadline is not explicitly mentioned, you MUST set deadline to "Not specified".
+4. Assign action items only to participants mentioned in the dialogue or assign to "Unassigned" if unspecified.
+5. Identify any important questions, open challenges, or unresolved issues discussed.
+6. Output structured JSON matching the requested schema.`;
 
       for (const model of CANDIDATE_MODELS) {
         try {
@@ -303,6 +311,11 @@ INSTRUCTIONS:
                     type: Type.ARRAY,
                     items: { type: Type.STRING },
                     description: 'Next steps planned for the team.',
+                  },
+                  questions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Important questions, open items, or unresolved issues raised.',
                   },
                   actionItems: {
                     type: Type.ARRAY,
@@ -407,6 +420,13 @@ INSTRUCTIONS:
     engagementScore: speakerAnalytics.engagementScore,
   };
 
+  // Validate completeness of transcripts and chunks
+  const validationReport = validateTranscriptionCompleteness({
+    meetingId: title,
+    transcripts,
+    participants,
+  });
+
   return {
     overview: aiResult.overview || aiResult.summary || '',
     summary: aiResult.overview || aiResult.summary || '',
@@ -418,6 +438,7 @@ INSTRUCTIONS:
     actionItems: formattedActionItems,
     highlights: formattedHighlights,
     insights,
+    validation: validationReport,
     generatedAt: new Date(),
     isGenerated: true,
   };

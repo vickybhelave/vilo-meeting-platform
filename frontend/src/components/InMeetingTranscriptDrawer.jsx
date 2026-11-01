@@ -17,6 +17,9 @@ import {
   Search,
   ArrowRight,
   ShieldAlert,
+  Globe,
+  Activity,
+  Layers,
 } from 'lucide-react';
 import { meetingService } from '../services/meetingService.js';
 import { formatTime } from '../utils/dateFormatter.js';
@@ -31,6 +34,9 @@ export const InMeetingTranscriptDrawer = ({
   isAudioMuted = false,
   isSupported = true,
   isHost = false,
+  currentLanguage = 'multilingual',
+  audioDiagnostics = { chunksSent: 0, chunksProcessed: 0, failedChunks: [], completenessScore: 100 },
+  onLanguageChange = null,
   transcripts = [],
   interimText = '',
   transcriptionError = '',
@@ -47,9 +53,16 @@ export const InMeetingTranscriptDrawer = ({
   const [generatingAi, setGeneratingAi] = useState(false);
   const [aiSummary, setAiSummary] = useState(null);
   const [aiError, setAiError] = useState('');
-  const [activeTab, setActiveTab] = useState('transcript'); // 'transcript' | 'summary'
+  const [activeTab, setActiveTab] = useState('transcript'); // 'transcript' | 'summary' | 'diagnostics'
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedLanguage, setSelectedLanguage] = useState(currentLanguage || 'multilingual');
   const transcriptEndRef = useRef(null);
+
+  useEffect(() => {
+    if (currentLanguage) {
+      setSelectedLanguage(currentLanguage);
+    }
+  }, [currentLanguage]);
 
   // Auto-scroll to latest speech segment whenever transcripts change
   useEffect(() => {
@@ -77,7 +90,7 @@ export const InMeetingTranscriptDrawer = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(meetingTitle || 'Meeting').replace(/\s+/g, '_')}_Transcript.txt`;
+    a.download = `${(meetingTitle || 'Meeting').replace(/\s+/g, '_')}_Verbatim_Transcript.txt`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -92,6 +105,13 @@ export const InMeetingTranscriptDrawer = ({
       durationFormatted,
       hostName,
     });
+  };
+
+  const handleLanguageSelect = (lang) => {
+    setSelectedLanguage(lang);
+    if (typeof onLanguageChange === 'function') {
+      onLanguageChange(lang);
+    }
   };
 
   const handleGenerateSummary = async () => {
@@ -146,7 +166,7 @@ export const InMeetingTranscriptDrawer = ({
   });
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[460px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-slideLeft pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[480px] bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-slideLeft pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       {/* Header */}
       <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
@@ -158,7 +178,7 @@ export const InMeetingTranscriptDrawer = ({
               Transcripts & AI Summary
             </h3>
             <p className="text-[11px] text-slate-400">
-              Live verbatim speech capture & Gemini AI insights
+              Indian Multilingual Verbatim STT & Executive Insights
             </p>
           </div>
         </div>
@@ -182,7 +202,7 @@ export const InMeetingTranscriptDrawer = ({
           }`}
         >
           <Mic className="w-3.5 h-3.5" />
-          <span>Live Transcript ({transcripts.length})</span>
+          <span>Verbatim Transcript ({transcripts.length})</span>
         </button>
 
         <button
@@ -196,6 +216,18 @@ export const InMeetingTranscriptDrawer = ({
           <Sparkles className="w-3.5 h-3.5" />
           <span>AI Summary {aiSummary ? '✓' : ''}</span>
         </button>
+
+        <button
+          onClick={() => setActiveTab('diagnostics')}
+          className={`flex items-center gap-1.5 px-3 py-2 font-bold border-b-2 transition cursor-pointer ${
+            activeTab === 'diagnostics'
+              ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
+              : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5" />
+          <span>Health ({audioDiagnostics.completenessScore}%)</span>
+        </button>
       </div>
 
       {/* Live Status Pill & Transcription Controls Bar */}
@@ -204,19 +236,24 @@ export const InMeetingTranscriptDrawer = ({
           {isTranscribing && !isAudioMuted ? (
             <span className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 px-2.5 py-0.5 rounded-full">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-              <span>Live Transcription Active</span>
+              <span>STT Active (Verbatim)</span>
             </span>
           ) : isTranscribing && isAudioMuted ? (
             <span className="flex items-center gap-1.5 text-[11px] text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 px-2.5 py-0.5 rounded-full">
               <span className="w-2 h-2 rounded-full bg-amber-500" />
-              <span>Mic Muted (Listening Paused)</span>
+              <span>Mic Muted (Paused)</span>
             </span>
           ) : (
             <span className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-semibold bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-full">
               <span className="w-2 h-2 rounded-full bg-slate-400" />
-              <span>Transcription Inactive</span>
+              <span>STT Inactive</span>
             </span>
           )}
+
+          {/* Verbatim Mode Protection Badge */}
+          <span className="hidden sm:inline-flex items-center text-[10px] font-semibold text-slate-600 dark:text-slate-400 bg-slate-200/60 dark:bg-slate-700/60 px-2 py-0.5 rounded-md">
+            No Translation
+          </span>
         </div>
 
         {/* Host Control Toggle */}
@@ -243,6 +280,25 @@ export const InMeetingTranscriptDrawer = ({
             )}
           </div>
         )}
+      </div>
+
+      {/* Multilingual Language Mode Selector Bar */}
+      <div className="px-3 py-1.5 bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200/60 dark:border-slate-800 flex items-center justify-between text-[11px]">
+        <div className="flex items-center gap-1 text-slate-600 dark:text-slate-400 font-medium">
+          <Globe className="w-3 h-3 text-indigo-500" />
+          <span>Speech Language:</span>
+        </div>
+        <select
+          value={selectedLanguage}
+          onChange={(e) => handleLanguageSelect(e.target.value)}
+          className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] rounded-lg px-2 py-0.5 font-medium focus:outline-hidden focus:border-indigo-500 cursor-pointer"
+        >
+          <option value="multilingual">Auto Indian (Hindi, Marathi, English, Hinglish, Bhojpuri)</option>
+          <option value="hi-IN">Hindi & Hinglish (हिंदी / Hinglish)</option>
+          <option value="mr-IN">Marathi (मराठी)</option>
+          <option value="en-IN">English (Indian / Global)</option>
+          <option value="bho">Bhojpuri (भोजपुरी)</option>
+        </select>
       </div>
 
       {/* Errors / Warnings */}
@@ -280,7 +336,7 @@ export const InMeetingTranscriptDrawer = ({
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search transcript..."
+                placeholder="Search verbatim transcript..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:border-indigo-500"
               />
               {searchTerm && (
@@ -298,7 +354,7 @@ export const InMeetingTranscriptDrawer = ({
                 onClick={handleCopyTranscript}
                 disabled={transcripts.length === 0}
                 className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-40"
-                title="Copy entire transcript"
+                title="Copy entire verbatim transcript"
               >
                 {copiedTranscript ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
@@ -319,12 +375,12 @@ export const InMeetingTranscriptDrawer = ({
               <div className="py-16 text-center text-slate-400 space-y-2">
                 <FileText className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600" />
                 <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {searchTerm ? 'No matching speech found' : 'Transcription is active'}
+                  {searchTerm ? 'No matching speech found' : 'Verbatim Transcription is Active'}
                 </p>
                 <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
                   {searchTerm
                     ? 'Try searching for another word or clear the search.'
-                    : 'Start speaking into your microphone. Words are transcribed verbatim and attributed to each participant automatically.'}
+                    : 'Speak naturally in Hindi, Marathi, English, Hinglish, or Bhojpuri. Speech is captured verbatim with strict original language preservation.'}
                 </p>
               </div>
             ) : (
@@ -332,12 +388,22 @@ export const InMeetingTranscriptDrawer = ({
                 {filteredTranscripts.map((t) => (
                   <div
                     key={t.id}
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-xs space-y-1.5 transition"
+                    className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-xs space-y-1.5 transition"
                   >
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-slate-900 dark:text-white">
-                        {t.speaker}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {t.speaker}
+                        </span>
+                        {t.language && (
+                          <span className="text-[9px] uppercase px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 font-semibold">
+                            {t.language === 'hi' ? 'Hindi' : t.language === 'mr' ? 'Marathi' : t.language === 'bho' ? 'Bhojpuri' : t.language === 'hinglish' ? 'Hinglish' : t.language === 'en' ? 'English' : t.language}
+                          </span>
+                        )}
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium">
+                          Verbatim
+                        </span>
+                      </div>
                       <span className="text-[10px] text-slate-400 font-mono">
                         {formatTime(t.timestamp)}
                       </span>
@@ -370,7 +436,7 @@ export const InMeetingTranscriptDrawer = ({
               {generatingAi ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Generating AI summary with Gemini...</span>
+                  <span>Validating Transcripts & Generating AI Summary...</span>
                 </>
               ) : (
                 <>
@@ -393,7 +459,7 @@ export const InMeetingTranscriptDrawer = ({
                 Generating Executive AI Summary...
               </p>
               <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                Analyzing verbatim speech segments, extracting key discussion points, decisions, and action items.
+                Validating completeness across all participants, extracting key discussion points, decisions, and action items.
               </p>
             </div>
           ) : !aiSummary ? (
@@ -415,6 +481,19 @@ export const InMeetingTranscriptDrawer = ({
             </div>
           ) : (
             <div className="space-y-4 text-xs text-slate-700 dark:text-slate-300 leading-relaxed animate-fadeIn">
+              {/* Completeness & Accuracy Validation Banner */}
+              {aiSummary.validation && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between text-[11px]">
+                  <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Summary Accuracy Validated ({aiSummary.validation.completenessScore}% Audio Completeness)</span>
+                  </div>
+                  <span className="text-emerald-700 dark:text-emerald-400 text-[10px]">
+                    {aiSummary.validation.uniqueSpeakersCount} speakers analyzed
+                  </span>
+                </div>
+              )}
+
               {/* Meeting Overview */}
               <div className="space-y-1.5">
                 <h4 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
@@ -511,10 +590,25 @@ export const InMeetingTranscriptDrawer = ({
                 </div>
               )}
 
+              {/* Questions & Unresolved Issues */}
+              {aiSummary.questions?.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                    <HelpCircle className="w-3.5 h-3.5" />
+                    <span>Questions & Unresolved Issues</span>
+                  </h4>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {aiSummary.questions.map((q, i) => (
+                      <li key={i}>{q}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* Next Steps */}
               {aiSummary.nextSteps?.length > 0 && (
                 <div className="space-y-1.5">
-                  <h4 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                  <h4 className="font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
                     <ArrowRight className="w-3.5 h-3.5" />
                     <span>Next Steps</span>
                   </h4>
@@ -543,6 +637,62 @@ export const InMeetingTranscriptDrawer = ({
                   <RefreshCw className={`w-3.5 h-3.5 ${generatingAi ? 'animate-spin' : ''}`} />
                   <span>Regenerate Summary</span>
                 </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 3: Audio Diagnostics & Accuracy Health View */}
+      {activeTab === 'diagnostics' && (
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-900 dark:text-white">Audio Stream Processing</span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                {audioDiagnostics.completenessScore}% Complete
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] text-slate-400">Total Chunks Sent</p>
+                <p className="text-base font-bold text-slate-900 dark:text-white">{audioDiagnostics.chunksSent}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <p className="text-[10px] text-slate-400">Processed Chunks</p>
+                <p className="text-base font-bold text-emerald-600 dark:text-emerald-400">{audioDiagnostics.chunksProcessed}</p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-2 text-[11px] text-slate-600 dark:text-slate-400">
+              <p className="flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Multi-participant WebRTC audio streaming active</span>
+              </p>
+              <p className="flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Strict verbatim speech capture (No translation)</span>
+              </p>
+              <p className="flex items-center gap-1.5">
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Sarvam AI Saaras V4 / Gemini Multimodal STT engine</span>
+              </p>
+            </div>
+          </div>
+
+          {audioDiagnostics.failedChunks.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2">
+              <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300 font-bold">
+                <AlertCircle className="w-4 h-4" />
+                <span>Failed or Retried Chunks ({audioDiagnostics.failedChunks.length})</span>
+              </div>
+              <div className="space-y-1 max-h-36 overflow-y-auto">
+                {audioDiagnostics.failedChunks.map((fc, i) => (
+                  <p key={i} className="text-[11px] text-amber-700 dark:text-amber-400 font-mono">
+                    Chunk {fc.chunkId}: {fc.error}
+                  </p>
+                ))}
               </div>
             </div>
           )}

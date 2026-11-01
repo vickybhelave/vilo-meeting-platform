@@ -18,6 +18,8 @@ import {
   getMeetingRecordings,
   saveMeetingTranscripts,
   getMeetingTranscripts,
+  transcribeMeetingAudioChunk,
+  validateMeetingTranscriptionHandler,
   generateMeetingAiSummary,
   getMeetingSummary,
   updateActionItemStatus,
@@ -77,6 +79,8 @@ router.post('/:id/recordings', saveRecordingMetadata);
 router.get('/:id/recordings', getMeetingRecordings);
 router.post('/:id/transcripts', saveMeetingTranscripts);
 router.get('/:id/transcripts', getMeetingTranscripts);
+router.post('/:id/transcribe-chunk', transcribeMeetingAudioChunk);
+router.get('/:id/transcription-validation', validateMeetingTranscriptionHandler);
 router.post('/:id/ai-summary', generateMeetingAiSummary);
 router.post('/:id/generate-summary', generateMeetingAiSummary);
 router.get('/:id/summary', getMeetingSummary);

@@ -248,6 +248,7 @@ export const MeetingRoomPage = () => {
     sendLiveCaption,
     roomTranscripts,
     sendTranscript,
+    sendAudioChunk,
     requestTranscriptHistory,
     // Phase 8: Breakout rooms
     breakoutRooms,
@@ -285,13 +286,15 @@ export const MeetingRoomPage = () => {
     return names;
   }, [remoteParticipants, displayName, user?.name]);
 
-  // Speech-to-Text & Live Transcripts Hook (Multi-participant, verbatim capture)
+  // Speech-to-Text & Live Transcripts Hook (Multi-participant, Indian multilingual verbatim capture)
   const {
     isTranscribing,
     isSupported: isTranscriptionSupported,
     transcripts,
     interimText,
     transcriptionError,
+    currentLanguage,
+    audioDiagnostics,
     clearTranscriptionError,
     startTranscription,
     stopTranscription,
@@ -304,7 +307,9 @@ export const MeetingRoomPage = () => {
     isAudioMuted,
     participantNames,
     sendTranscript,
-    roomTranscripts
+    roomTranscripts,
+    localStream,
+    sendAudioChunk
   );
 
   // Real-Time Live Speech Translation Hook (English to Hindi by default)
@@ -1896,6 +1901,9 @@ export const MeetingRoomPage = () => {
           isAudioMuted={isAudioMuted}
           isSupported={isTranscriptionSupported}
           isHost={isHost}
+          currentLanguage={currentLanguage}
+          audioDiagnostics={audioDiagnostics}
+          onLanguageChange={setTranscriptionLanguage}
           transcripts={transcripts}
           interimText={interimText}
           transcriptionError={transcriptionError}

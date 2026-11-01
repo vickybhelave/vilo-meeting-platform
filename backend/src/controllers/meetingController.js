@@ -24,6 +24,7 @@ import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
 import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
+import { transcribeAudioChunk, validateTranscriptionCompleteness } from '../services/sttService.js';
 
 export const extractRequestBaseUrl = (req) => {
   if (!req) return (process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
@@ -609,6 +610,110 @@ export const getMeetingTranscripts = async (req, res, next) => {
 
     const transcripts = meeting.transcripts || [];
     return successResponse(res, 'Transcripts retrieved', { transcripts });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Transcribe an audio chunk from a meeting participant (Sarvam Saaras V4 / Gemini Multimodal)
+ * @route   POST /api/meetings/:id/transcribe-chunk
+ * @access  Private
+ */
+export const transcribeMeetingAudioChunk = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const {
+      audioBase64,
+      mimeType = 'audio/webm',
+      speaker,
+      speakerId,
+      chunkId,
+      sequenceIndex = 0,
+      timestamp,
+      languageHint = 'multilingual',
+    } = req.body;
+
+    if (!audioBase64) {
+      return errorResponse(res, 'audioBase64 payload is required', 400);
+    }
+
+    const meeting = await getMeetingByIdOrCode(id);
+    if (!meeting) {
+      return errorResponse(res, 'Meeting not found', 404);
+    }
+
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    const segment = await transcribeAudioChunk({
+      meetingId: meeting.meetingId || meeting.meetingCode || id,
+      audioBuffer,
+      mimeType,
+      speakerName: speaker || req.user?.name || 'Participant',
+      speakerId: speakerId || req.firebaseUid || '',
+      chunkId,
+      sequenceIndex: Number(sequenceIndex) || 0,
+      timestamp: timestamp ? new Date(timestamp) : new Date(),
+      languageHint,
+    });
+
+    if (segment && segment.text) {
+      const formatted = {
+        id: segment.id || `tr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        speaker: segment.speaker,
+        speakerId: segment.speakerId,
+        text: segment.text,
+        timestamp: segment.timestamp,
+        language: segment.language || 'auto',
+        engine: segment.engine || 'multimodal',
+        chunkId: segment.id,
+        sequenceIndex: segment.sequenceIndex || 0,
+        isVerbatim: true,
+      };
+
+      const { connected } = getDbStatus();
+      if (connected) {
+        await Meeting.findByIdAndUpdate(meeting._id, {
+          $push: { transcripts: formatted },
+        });
+      } else {
+        const memMeeting = inMemoryMeetings.find(
+          (m) => m.meetingId === meeting.meetingId || m._id === meeting._id
+        );
+        if (memMeeting) {
+          if (!memMeeting.transcripts) memMeeting.transcripts = [];
+          memMeeting.transcripts.push(formatted);
+        }
+      }
+
+      return successResponse(res, 'Chunk transcribed successfully', { segment: formatted });
+    }
+
+    return successResponse(res, 'Chunk processed (silence or non-speech)', { segment: null, isSilence: true });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Validate transcription completeness and audio diagnostics before summary
+ * @route   GET /api/meetings/:id/transcription-validation
+ * @access  Private
+ */
+export const validateMeetingTranscriptionHandler = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const meeting = await getMeetingByIdOrCode(id);
+    if (!meeting) {
+      return errorResponse(res, 'Meeting not found', 404);
+    }
+
+    const validation = validateTranscriptionCompleteness({
+      meetingId: meeting.meetingId || meeting.meetingCode || id,
+      transcripts: meeting.transcripts || [],
+      participants: meeting.participants || [],
+    });
+
+    return successResponse(res, 'Transcription validation report', { validation });
   } catch (error) {
     next(error);
   }

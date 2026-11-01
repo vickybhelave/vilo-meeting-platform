@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { meetingService } from '../services/meetingService.js';
-import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 export const useMeetingTranscription = (
   meetingId,
@@ -8,16 +7,25 @@ export const useMeetingTranscription = (
   isAudioMuted = false,
   participantNames = [],
   onTranscriptProduced = null,
-  externalTranscripts = []
+  externalTranscripts = [],
+  localStream = null,
+  sendAudioChunk = null
 ) => {
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcripts, setTranscripts] = useState([]);
   const [interimText, setInterimText] = useState('');
   const [transcriptionError, setTranscriptionError] = useState('');
+  const [currentLanguage, setCurrentLanguage] = useState('multilingual');
+  const [audioDiagnostics, setAudioDiagnostics] = useState({
+    chunksSent: 0,
+    chunksProcessed: 0,
+    failedChunks: [],
+    completenessScore: 100,
+  });
 
   const recognitionRef = useRef(null);
   const isTranscribingRef = useRef(false);
-  const currentLangRef = useRef('en-IN');
+  const currentLangRef = useRef('multilingual');
   const participantNamesRef = useRef(participantNames);
   const broadcastCallbackRef = useRef(null);
   const onTranscriptProducedRef = useRef(onTranscriptProduced);
@@ -25,6 +33,14 @@ export const useMeetingTranscription = (
   const broadcastTimerRef = useRef(null);
   const restartTimerRef = useRef(null);
   const isAudioMutedRef = useRef(isAudioMuted);
+  const localStreamRef = useRef(localStream);
+  const sendAudioChunkRef = useRef(sendAudioChunk);
+
+  // Audio Chunking & MediaRecorder references
+  const mediaRecorderRef = useRef(null);
+  const chunkSeqRef = useRef(0);
+  const chunkIntervalTimerRef = useRef(null);
+  const pendingAudioChunksRef = useRef([]);
 
   useEffect(() => {
     participantNamesRef.current = participantNames;
@@ -34,24 +50,35 @@ export const useMeetingTranscription = (
     onTranscriptProducedRef.current = onTranscriptProduced;
   }, [onTranscriptProduced]);
 
+  useEffect(() => {
+    localStreamRef.current = localStream;
+  }, [localStream]);
+
+  useEffect(() => {
+    sendAudioChunkRef.current = sendAudioChunk;
+  }, [sendAudioChunk]);
+
   // Load existing meeting conversation transcripts on mount or meetingId change
   useEffect(() => {
     if (!meetingId) return;
     let isMounted = true;
-    meetingService.getTranscripts(meetingId).then((history) => {
-      if (isMounted && Array.isArray(history) && history.length > 0) {
-        setTranscripts((prev) => {
-          const idSet = new Set(prev.map((t) => t.id));
-          const toAdd = history.filter((h) => h && h.id && !idSet.has(h.id));
-          if (toAdd.length === 0) return prev;
-          const merged = [...prev, ...toAdd];
-          merged.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
-          return merged;
-        });
-      }
-    }).catch((e) => {
-      console.warn('[Transcription] Initial transcript load notice:', e.message);
-    });
+    meetingService
+      .getTranscripts(meetingId)
+      .then((history) => {
+        if (isMounted && Array.isArray(history) && history.length > 0) {
+          setTranscripts((prev) => {
+            const idSet = new Set(prev.map((t) => t.id));
+            const toAdd = history.filter((h) => h && h.id && !idSet.has(h.id));
+            if (toAdd.length === 0) return prev;
+            const merged = [...prev, ...toAdd];
+            merged.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+            return merged;
+          });
+        }
+      })
+      .catch((e) => {
+        console.warn('[Transcription] Initial transcript load notice:', e.message);
+      });
     return () => {
       isMounted = false;
     };
@@ -71,10 +98,12 @@ export const useMeetingTranscription = (
     }
   }, [externalTranscripts]);
 
+  // Handle Mute/Unmute State Synchronization
   useEffect(() => {
     isAudioMutedRef.current = isAudioMuted;
     if (isAudioMuted && isTranscribingRef.current) {
-      // User is muted: abort active recognition session to avoid capturing system noises
+      // User muted: pause speech recognition and audio chunk recording
+      stopAudioChunkRecorder();
       if (recognitionRef.current) {
         try {
           recognitionRef.current.onend = null;
@@ -84,9 +113,12 @@ export const useMeetingTranscription = (
         recognitionRef.current = null;
       }
       setInterimText('');
-    } else if (!isAudioMuted && isTranscribingRef.current && !recognitionRef.current) {
-      // User unmuted: auto-resume transcription immediately
-      restartRecognitionSession();
+    } else if (!isAudioMuted && isTranscribingRef.current) {
+      // User unmuted: resume immediately
+      if (!recognitionRef.current) {
+        restartRecognitionSession();
+      }
+      startAudioChunkRecorder();
     }
   }, [isAudioMuted]);
 
@@ -98,7 +130,7 @@ export const useMeetingTranscription = (
 
   const isSupported = Boolean(SpeechRecognition);
 
-  // Helper to safely tear down an existing recognition instance without triggering onend loop
+  // Helper to safely tear down active Web Speech recognition
   const teardownActiveRecognition = () => {
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
@@ -116,7 +148,195 @@ export const useMeetingTranscription = (
     }
   };
 
-  // Helper to instantiate a brand NEW SpeechRecognition object (Chrome requires a fresh instance)
+  /**
+   * Send audio chunk to backend STT engine (Sarvam Saaras V4 / Gemini Multimodal)
+   * Converts Blob to Base64 and dispatches via Socket or REST with retry logic.
+   */
+  const processAndDispatchAudioChunk = useCallback(async (audioBlob, seqIndex) => {
+    if (!audioBlob || audioBlob.size < 800 || !meetingId || isAudioMutedRef.current) {
+      return;
+    }
+
+    const chunkId = `chk_${Date.now()}_${seqIndex}_${Math.random().toString(36).substring(2, 6)}`;
+    const timestamp = new Date().toISOString();
+    const mimeType = audioBlob.type || 'audio/webm';
+
+    // Convert Blob to Base64
+    const base64Audio = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = reader.result;
+        if (typeof result === 'string') {
+          const commaIndex = result.indexOf(',');
+          resolve(commaIndex !== -1 ? result.substring(commaIndex + 1) : result);
+        } else {
+          resolve('');
+        }
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(audioBlob);
+    });
+
+    if (!base64Audio) return;
+
+    setAudioDiagnostics((prev) => ({
+      ...prev,
+      chunksSent: prev.chunksSent + 1,
+    }));
+
+    const chunkPayload = {
+      meetingId,
+      audioBase64: base64Audio,
+      mimeType,
+      speaker: userName || 'Participant',
+      speakerId: userName || 'Participant',
+      chunkId,
+      sequenceIndex: seqIndex,
+      timestamp,
+      languageHint: currentLangRef.current || 'multilingual',
+    };
+
+    // Attempt 1: Fast streaming via Socket.IO
+    if (typeof sendAudioChunkRef.current === 'function') {
+      sendAudioChunkRef.current(chunkPayload, (ack) => {
+        if (ack?.success) {
+          setAudioDiagnostics((prev) => ({
+            ...prev,
+            chunksProcessed: prev.chunksProcessed + 1,
+            completenessScore: Math.round(((prev.chunksProcessed + 1) / Math.max(1, prev.chunksSent)) * 100),
+          }));
+
+          if (ack.segment && ack.segment.text) {
+            setTranscripts((prev) => {
+              if (prev.some((t) => t.id === ack.segment.id || t.chunkId === ack.segment.id)) return prev;
+              const updated = [...prev, ack.segment];
+              updated.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+              return updated;
+            });
+          }
+        } else if (ack?.retryable) {
+          // Socket failed or timed out: Retry via robust HTTP REST API endpoint
+          meetingService
+            .transcribeAudioChunk(meetingId, chunkPayload)
+            .then((res) => {
+              const seg = res?.segment || res?.data?.segment;
+              if (seg && seg.text) {
+                setTranscripts((prev) => {
+                  if (prev.some((t) => t.id === seg.id)) return prev;
+                  const updated = [...prev, seg];
+                  updated.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+                  return updated;
+                });
+              }
+              setAudioDiagnostics((prev) => ({
+                ...prev,
+                chunksProcessed: prev.chunksProcessed + 1,
+              }));
+            })
+            .catch((restErr) => {
+              console.warn('[STT] REST chunk retry failed:', restErr.message);
+              setAudioDiagnostics((prev) => ({
+                ...prev,
+                failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: restErr.message }],
+              }));
+            });
+        }
+      });
+    } else {
+      // Fallback directly to REST API
+      meetingService
+        .transcribeAudioChunk(meetingId, chunkPayload)
+        .then((res) => {
+          const seg = res?.segment || res?.data?.segment;
+          if (seg && seg.text) {
+            setTranscripts((prev) => {
+              if (prev.some((t) => t.id === seg.id)) return prev;
+              const updated = [...prev, seg];
+              updated.sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
+              return updated;
+            });
+          }
+          setAudioDiagnostics((prev) => ({
+            ...prev,
+            chunksProcessed: prev.chunksProcessed + 1,
+          }));
+        })
+        .catch((err) => {
+          console.warn('[STT] Direct REST chunk upload failed:', err.message);
+          setAudioDiagnostics((prev) => ({
+            ...prev,
+            failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: err.message }],
+          }));
+        });
+    }
+  }, [meetingId, userName]);
+
+  /**
+   * Start MediaRecorder on participant's microphone audio track to stream chunks
+   */
+  const startAudioChunkRecorder = useCallback(() => {
+    if (typeof window === 'undefined' || !window.MediaRecorder) return;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') return;
+
+    const stream = localStreamRef.current;
+    if (!stream) return;
+
+    const audioTracks = stream.getAudioTracks().filter((t) => t.enabled && t.readyState === 'live');
+    if (audioTracks.length === 0) return;
+
+    const audioOnlyStream = new MediaStream(audioTracks);
+
+    // Pick best supported MIME format
+    let options = {};
+    if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+      options = { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 64000 };
+    } else if (MediaRecorder.isTypeSupported('audio/webm')) {
+      options = { mimeType: 'audio/webm', audioBitsPerSecond: 64000 };
+    } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
+      options = { mimeType: 'audio/ogg;codecs=opus' };
+    }
+
+    try {
+      const recorder = new MediaRecorder(audioOnlyStream, options);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 800 && !isAudioMutedRef.current) {
+          const currentSeq = chunkSeqRef.current++;
+          processAndDispatchAudioChunk(event.data, currentSeq);
+        }
+      };
+
+      recorder.onerror = (err) => {
+        console.warn('[MediaRecorder STT] Recorder notice:', err.message);
+      };
+
+      // Record chunks every 3.8 seconds for smooth continuous multilingual streaming
+      recorder.start(3800);
+    } catch (recorderErr) {
+      console.warn('[MediaRecorder STT] Could not start audio recorder:', recorderErr.message);
+    }
+  }, [processAndDispatchAudioChunk]);
+
+  /**
+   * Stop MediaRecorder
+   */
+  const stopAudioChunkRecorder = useCallback(() => {
+    if (chunkIntervalTimerRef.current) {
+      clearInterval(chunkIntervalTimerRef.current);
+      chunkIntervalTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current) {
+      try {
+        if (mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch (e) {}
+      mediaRecorderRef.current = null;
+    }
+  }, []);
+
+  // Instantiate Web Speech Recognition for instant 0ms interim local feedback
   const restartRecognitionSession = useCallback(() => {
     if (!isSupported || !isTranscribingRef.current || isAudioMutedRef.current) {
       return;
@@ -128,31 +348,18 @@ export const useMeetingTranscription = (
       const recognition = new SpeechRecognition();
       recognitionRef.current = recognition;
 
-      // Real-time Low-Latency Configuration (interim results stream immediately as speech happens)
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
-      recognition.lang = currentLangRef.current || 'en-IN';
 
-      // Enhance recognition accuracy with meeting participant names & contextual vocabulary
-      const SpeechGrammarList = window.SpeechGrammarList || window.webkitSpeechGrammarList;
-      if (SpeechGrammarList) {
-        try {
-          const names = [userName, ...(participantNamesRef.current || [])]
-            .filter(Boolean)
-            .flatMap((n) => n.split(/\s+/))
-            .filter((n) => n.length > 2);
-          const uniqueVocab = [...new Set(['Keshav', 'Bhilaee', 'Vicky', 'Bhelave', 'Gondia', 'Maharashtra', ...names])];
-          if (uniqueVocab.length > 0) {
-            const grammar = `#JSGF V1.0; grammar names; public <name> = ${uniqueVocab.join(' | ')} ;`;
-            const speechRecognitionList = new SpeechGrammarList();
-            speechRecognitionList.addFromString(grammar, 1);
-            recognition.grammars = speechRecognitionList;
-          }
-        } catch (gErr) {
-          // Grammar is optional, proceed if unsupported in current browser
-        }
-      }
+      // Map language setting for browser SpeechRecognition
+      let speechLang = 'en-IN';
+      const current = currentLangRef.current || 'multilingual';
+      if (current === 'hi' || current === 'hi-IN') speechLang = 'hi-IN';
+      else if (current === 'mr' || current === 'mr-IN') speechLang = 'mr-IN';
+      else if (current === 'en' || current === 'en-IN') speechLang = 'en-IN';
+      else if (current === 'multilingual') speechLang = 'hi-IN'; // Devanagari captures Hindi/Marathi phonetics
+      recognition.lang = speechLang;
 
       recognition.onstart = () => {
         setIsTranscribing(true);
@@ -176,36 +383,36 @@ export const useMeetingTranscription = (
           }
         }
 
-        // Verbatim word-to-word speech (preserve original spoken words without rewriting or forced transliteration)
         const processedFinal = finalChunk.trim();
         const processedInterim = currentInterim.trim();
 
-        // 1. Process Finalized Sentence Chunk Immediately
+        // 1. Process Finalized Sentence Chunk Immediately (verbatim without translation)
         if (processedFinal) {
           const newEntry = {
             id: 'ts_' + Date.now() + Math.random().toString(36).substring(2, 6),
             speaker: userName || 'Participant',
             text: processedFinal,
             timestamp: new Date().toISOString(),
-            language: currentLangRef.current || 'en-IN',
+            language: speechLang,
+            isVerbatim: true,
           };
 
-          // Cancel any pending throttled interim broadcast and send final immediately
           if (broadcastTimerRef.current) {
             clearTimeout(broadcastTimerRef.current);
             broadcastTimerRef.current = null;
           }
           if (typeof broadcastCallbackRef.current === 'function') {
-            broadcastCallbackRef.current(processedFinal, true, currentLangRef.current || 'en-IN');
+            broadcastCallbackRef.current(processedFinal, true, speechLang);
           }
 
-          // Broadcast to multi-participant meeting room via Socket.IO
           if (typeof onTranscriptProducedRef.current === 'function') {
             onTranscriptProducedRef.current(newEntry);
           }
 
           setTranscripts((prev) => {
-            if (prev.some((t) => t.id === newEntry.id)) return prev;
+            if (prev.some((t) => t.id === newEntry.id || (t.text === newEntry.text && Math.abs(new Date(t.timestamp) - new Date(newEntry.timestamp)) < 4000))) {
+              return prev;
+            }
             const updated = [...prev, newEntry];
             if (meetingId) {
               meetingService.saveTranscripts(meetingId, [newEntry]).catch((err) => {
@@ -216,7 +423,7 @@ export const useMeetingTranscription = (
           });
         }
 
-        // 2. Process Interim (Live While Speaking) with 0ms UI update & throttled broadcast
+        // 2. Process Interim (Live while speaking)
         setInterimText(processedInterim);
 
         if (processedInterim && typeof broadcastCallbackRef.current === 'function') {
@@ -224,13 +431,13 @@ export const useMeetingTranscription = (
           const timeSinceLast = now - lastBroadcastTimeRef.current;
           if (timeSinceLast > 90) {
             lastBroadcastTimeRef.current = now;
-            broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'en-IN');
+            broadcastCallbackRef.current(processedInterim, false, speechLang);
           } else if (!broadcastTimerRef.current) {
             broadcastTimerRef.current = setTimeout(() => {
               broadcastTimerRef.current = null;
               lastBroadcastTimeRef.current = Date.now();
               if (broadcastCallbackRef.current && processedInterim) {
-                broadcastCallbackRef.current(processedInterim, false, currentLangRef.current || 'en-IN');
+                broadcastCallbackRef.current(processedInterim, false, speechLang);
               }
             }, 90 - timeSinceLast);
           }
@@ -238,22 +445,19 @@ export const useMeetingTranscription = (
       };
 
       recognition.onerror = (event) => {
-        if (event.error === 'no-speech' || event.error === 'aborted') {
-          return;
-        }
+        if (event.error === 'no-speech' || event.error === 'aborted') return;
         if (event.error === 'network') {
           console.warn('[Transcription] Web Speech network notice, auto-restarting...');
           return;
         }
         if (event.error === 'not-allowed') {
-          setTranscriptionError('Microphone permission required for live speech recognition.');
+          setTranscriptionError('Microphone permission required for speech recognition.');
         } else {
           console.warn(`[Transcription] Speech recognition notice: ${event.error}`);
         }
       };
 
       recognition.onend = () => {
-        // Resilient auto-restart on speech pause or silence timeout by spawning a fresh instance
         if (isTranscribingRef.current && !isAudioMutedRef.current) {
           restartTimerRef.current = setTimeout(() => {
             if (isTranscribingRef.current && !isAudioMutedRef.current) {
@@ -280,35 +484,46 @@ export const useMeetingTranscription = (
     }
   }, [isSupported, meetingId, userName]);
 
-  const startTranscription = useCallback((lang = 'en-IN', onCaptionBroadcast = null) => {
-    setTranscriptionError('');
-    const targetLang = lang || 'en-IN';
-    currentLangRef.current = targetLang;
-    if (typeof onCaptionBroadcast === 'function') {
-      broadcastCallbackRef.current = onCaptionBroadcast;
-    }
+  // Start continuous transcription (Both audio chunks and local Web Speech)
+  const startTranscription = useCallback(
+    (lang = 'multilingual', onCaptionBroadcast = null) => {
+      setTranscriptionError('');
+      const targetLang = lang || 'multilingual';
+      currentLangRef.current = targetLang;
+      setCurrentLanguage(targetLang);
 
-    if (!isSupported) {
-      setTranscriptionError(
-        'Speech-to-text requires Web Speech API (supported in Google Chrome, Chromium, Edge, Safari). No browser SpeechRecognition detected.'
-      );
-      return false;
-    }
+      if (typeof onCaptionBroadcast === 'function') {
+        broadcastCallbackRef.current = onCaptionBroadcast;
+      }
 
-    isTranscribingRef.current = true;
-    setIsTranscribing(true);
+      isTranscribingRef.current = true;
+      setIsTranscribing(true);
 
-    return restartRecognitionSession();
-  }, [isSupported, restartRecognitionSession]);
-
-  const setLanguage = useCallback((lang) => {
-    if (!lang) return;
-    currentLangRef.current = lang;
-    if (isTranscribingRef.current && !isAudioMutedRef.current) {
+      // Start Web Speech for interim preview if available
       restartRecognitionSession();
-    }
-  }, [restartRecognitionSession]);
 
+      // Start high-fidelity audio chunk streaming to backend (Sarvam / Gemini)
+      startAudioChunkRecorder();
+
+      return true;
+    },
+    [restartRecognitionSession, startAudioChunkRecorder]
+  );
+
+  // Switch language mode (Hindi, Marathi, English, Hinglish, Bhojpuri, Multilingual)
+  const setLanguage = useCallback(
+    (lang) => {
+      if (!lang) return;
+      currentLangRef.current = lang;
+      setCurrentLanguage(lang);
+      if (isTranscribingRef.current && !isAudioMutedRef.current) {
+        restartRecognitionSession();
+      }
+    },
+    [restartRecognitionSession]
+  );
+
+  // Stop transcription
   const stopTranscription = useCallback(() => {
     isTranscribingRef.current = false;
     if (broadcastTimerRef.current) {
@@ -316,15 +531,24 @@ export const useMeetingTranscription = (
       broadcastTimerRef.current = null;
     }
     teardownActiveRecognition();
+    stopAudioChunkRecorder();
     setIsTranscribing(false);
     setInterimText('');
-  }, []);
+  }, [stopAudioChunkRecorder]);
 
+  // Clear transcripts
   const clearTranscripts = useCallback(() => {
     setTranscripts([]);
     setInterimText('');
+    setAudioDiagnostics({
+      chunksSent: 0,
+      chunksProcessed: 0,
+      failedChunks: [],
+      completenessScore: 100,
+    });
   }, []);
 
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       isTranscribingRef.current = false;
@@ -333,8 +557,9 @@ export const useMeetingTranscription = (
         broadcastTimerRef.current = null;
       }
       teardownActiveRecognition();
+      stopAudioChunkRecorder();
     };
-  }, []);
+  }, [stopAudioChunkRecorder]);
 
   return {
     isTranscribing,
@@ -342,6 +567,8 @@ export const useMeetingTranscription = (
     transcripts,
     interimText,
     transcriptionError,
+    currentLanguage,
+    audioDiagnostics,
     clearTranscriptionError: () => setTranscriptionError(''),
     startTranscription,
     stopTranscription,
