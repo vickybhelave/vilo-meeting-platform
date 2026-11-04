@@ -33,6 +33,26 @@ async function startServer() {
   initFirebaseAdmin();
   await connectDB();
 
+  // Recover and drain any persistent Write-Ahead Log (WAL) audio spools
+  try {
+    const { recoverSpoolOnStartup } = await import('./backend/src/services/audioSpoolService.js');
+    recoverSpoolOnStartup().catch((err) => {
+      console.warn('[Spool Recovery] Startup recovery note:', err.message);
+    });
+  } catch (spoolErr) {
+    console.warn('[Spool Recovery] Startup module load note:', spoolErr.message);
+  }
+
+  // Resume any unfinished meeting summaries interrupted by server restarts
+  try {
+    const { resumeUnfinishedMeetingSummaries } = await import('./backend/src/services/aiSummaryService.js');
+    resumeUnfinishedMeetingSummaries().catch((err) => {
+      console.warn('[Summary Resume] Startup check note:', err.message);
+    });
+  } catch (resErr) {
+    console.warn('[Summary Resume] Startup module load note:', resErr.message);
+  }
+
   // Ensure default app releases exist
   try {
     const { ensureDefaultAppReleasesSeeded } = await import('./backend/src/controllers/downloadController.js');
@@ -74,6 +94,14 @@ async function startServer() {
 
   // Mount WebRTC signaling handlers
   initializeSockets(io);
+
+  // Start background audio retry drainer for rate-limit resilient transcription
+  try {
+    const { startBackgroundRetryWorker } = await import('./backend/src/services/sttService.js');
+    startBackgroundRetryWorker(io);
+  } catch (workerErr) {
+    console.warn('[STT Worker] Notice starting retry worker:', workerErr.message);
+  }
 
   // Background checker for meetings starting soon and missed meetings
   setInterval(() => {
