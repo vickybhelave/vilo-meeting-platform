@@ -4,6 +4,7 @@ import {
   signInWithGoogle,
   signOutFromFirebase,
   onAuthStateChanged,
+  onIdTokenChanged,
 } from '../firebase.js';
 import { authService } from '../services/authService.js';
 import { STORAGE_KEYS } from '../utils/constants.js';
@@ -11,9 +12,23 @@ import { STORAGE_KEYS } from '../utils/constants.js';
 export const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const cached = localStorage.getItem(STORAGE_KEYS.USER_DATA);
+      return cached ? JSON.parse(cached) : null;
+    } catch (e) {
+      return null;
+    }
+  });
+  const [token, setToken] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) || null;
+  });
+  const [loading, setLoading] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return !localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
+  });
   const [authError, setAuthError] = useState(null);
   const [isProfileSynced, setIsProfileSynced] = useState(false);
 
@@ -64,7 +79,7 @@ export const AuthProvider = ({ children }) => {
       localStorage.removeItem(STORAGE_KEYS.USER_DATA);
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsubscribe = onIdTokenChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         const photo = firebaseUser.photoURL || firebaseUser.profilePhoto || '';
         const clientProfile = {
@@ -80,7 +95,7 @@ export const AuthProvider = ({ children }) => {
         try {
           const idToken = await firebaseUser.getIdToken();
           localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, idToken);
-          setUser(clientProfile);
+          setUser((prev) => (prev ? { ...prev, ...clientProfile } : clientProfile));
           setToken(idToken);
 
           // Synchronize profile with backend with retry

@@ -25,7 +25,7 @@ export const Sidebar = ({ onOpenCreate, onOpenJoin, onOpenSchedule }) => {
 
   const handleLogout = async () => {
     await logout();
-    navigate('/login');
+    navigate('/');
   };
 
   const workspaceLinks = [

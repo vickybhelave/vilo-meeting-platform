@@ -23,7 +23,8 @@
       "main.js",
       "preload.js",
       "icon.ico",
-      "frontend-dist/**/*"
+      "frontend-dist/**/*",
+      "!frontend-dist/downloads/**/*"
     ],
     "win": {
       "target": [

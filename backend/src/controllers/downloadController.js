@@ -110,6 +110,7 @@ export const streamPlatformInstallerFile = async (req, res, next) => {
 
     // Locate physical file on disk
     const candidatePaths = [
+      path.resolve(`./dist-electron/${fileName}`),
       path.resolve(`./public/downloads/${fileName}`),
       path.resolve(`./frontend/public/downloads/${fileName}`),
       path.resolve(`./dist/downloads/${fileName}`),

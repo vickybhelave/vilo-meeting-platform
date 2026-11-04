@@ -41,6 +41,11 @@ export const useMeetingTranscription = (
   const chunkSeqRef = useRef(0);
   const chunkIntervalTimerRef = useRef(null);
   const pendingAudioChunksRef = useRef([]);
+  const audioContextRef = useRef(null);
+  const analyserRef = useRef(null);
+  const speechDetectedRef = useRef(false);
+  const vadIntervalRef = useRef(null);
+  const rateLimitCooldownUntilRef = useRef(0);
 
   useEffect(() => {
     participantNamesRef.current = participantNames;
@@ -199,6 +204,20 @@ export const useMeetingTranscription = (
     // Attempt 1: Fast streaming via Socket.IO
     if (typeof sendAudioChunkRef.current === 'function') {
       sendAudioChunkRef.current(chunkPayload, (ack) => {
+        if (ack?.rateLimited) {
+          rateLimitCooldownUntilRef.current = Date.now() + 10000;
+        }
+
+        if (ack?.queued) {
+          // Chunk is durably preserved in Write-Ahead Log on disk and queued for automatic background transcription
+          setAudioDiagnostics((prev) => ({
+            ...prev,
+            queuedChunks: (prev.queuedChunks || 0) + 1,
+            completenessScore: Math.round(((prev.chunksProcessed + 1) / Math.max(1, prev.chunksSent)) * 100),
+          }));
+          return;
+        }
+
         if (ack?.success) {
           setAudioDiagnostics((prev) => ({
             ...prev,
@@ -214,11 +233,14 @@ export const useMeetingTranscription = (
               return updated;
             });
           }
-        } else if (ack?.retryable) {
-          // Socket failed or timed out: Retry via robust HTTP REST API endpoint
+        } else if (ack?.retryable && !ack?.rateLimited) {
+          // Socket failed: Retry via HTTP REST API endpoint
           meetingService
             .transcribeAudioChunk(meetingId, chunkPayload)
             .then((res) => {
+              if (res?.data?.rateLimited || res?.rateLimited) {
+                rateLimitCooldownUntilRef.current = Date.now() + 15000;
+              }
               const seg = res?.segment || res?.data?.segment;
               if (seg && seg.text) {
                 setTranscripts((prev) => {
@@ -237,7 +259,7 @@ export const useMeetingTranscription = (
               console.warn('[STT] REST chunk retry failed:', restErr.message);
               setAudioDiagnostics((prev) => ({
                 ...prev,
-                failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: restErr.message }],
+                failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: restErr.message || 'API quota reached' }],
               }));
             });
         }
@@ -247,6 +269,9 @@ export const useMeetingTranscription = (
       meetingService
         .transcribeAudioChunk(meetingId, chunkPayload)
         .then((res) => {
+          if (res?.data?.rateLimited || res?.rateLimited) {
+            rateLimitCooldownUntilRef.current = Date.now() + 15000;
+          }
           const seg = res?.segment || res?.data?.segment;
           if (seg && seg.text) {
             setTranscripts((prev) => {
@@ -265,7 +290,7 @@ export const useMeetingTranscription = (
           console.warn('[STT] Direct REST chunk upload failed:', err.message);
           setAudioDiagnostics((prev) => ({
             ...prev,
-            failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: err.message }],
+            failedChunks: [...prev.failedChunks, { chunkId, seqIndex, error: err.message || 'API quota reached' }],
           }));
         });
     }
@@ -286,6 +311,45 @@ export const useMeetingTranscription = (
 
     const audioOnlyStream = new MediaStream(audioTracks);
 
+    // Set up real-time Voice Activity Detection (VAD) to skip silent audio chunks
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+          audioContextRef.current = new AudioCtx();
+        }
+        if (audioContextRef.current.state === 'suspended') {
+          audioContextRef.current.resume().catch(() => {});
+        }
+        const source = audioContextRef.current.createMediaStreamSource(audioOnlyStream);
+        const analyser = audioContextRef.current.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        analyserRef.current = analyser;
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        speechDetectedRef.current = false;
+
+        if (vadIntervalRef.current) clearInterval(vadIntervalRef.current);
+        vadIntervalRef.current = setInterval(() => {
+          if (!analyserRef.current || isAudioMutedRef.current) return;
+          analyserRef.current.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            sum += dataArray[i];
+          }
+          const avgEnergy = sum / dataArray.length;
+          // Human voice energy threshold (speech typically > 10)
+          if (avgEnergy > 10) {
+            speechDetectedRef.current = true;
+          }
+        }, 150);
+      }
+    } catch (e) {
+      console.warn('[VAD Init] AudioContext analyser note:', e.message);
+      speechDetectedRef.current = true;
+    }
+
     // Pick best supported MIME format
     let options = {};
     if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
@@ -301,18 +365,31 @@ export const useMeetingTranscription = (
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 800 && !isAudioMutedRef.current) {
-          const currentSeq = chunkSeqRef.current++;
-          processAndDispatchAudioChunk(event.data, currentSeq);
+        if (!event.data || event.data.size < 800 || isAudioMutedRef.current) return;
+
+        const hasSpeech = speechDetectedRef.current;
+        speechDetectedRef.current = false; // Reset for next chunk
+
+        // Skip dispatching if rate-limited cooldown is active
+        if (Date.now() < rateLimitCooldownUntilRef.current) {
+          return;
         }
+
+        // If no speech was detected during the interval, skip calling Gemini to conserve free quota
+        if (!hasSpeech) {
+          return;
+        }
+
+        const currentSeq = chunkSeqRef.current++;
+        processAndDispatchAudioChunk(event.data, currentSeq);
       };
 
       recorder.onerror = (err) => {
         console.warn('[MediaRecorder STT] Recorder notice:', err.message);
       };
 
-      // Record chunks every 3.8 seconds for smooth continuous multilingual streaming
-      recorder.start(3800);
+      // 12.0 second chunks: optimal spoken sentences & stays comfortably within 5-15 RPM free tier limits
+      recorder.start(12000);
     } catch (recorderErr) {
       console.warn('[MediaRecorder STT] Could not start audio recorder:', recorderErr.message);
     }
@@ -326,6 +403,19 @@ export const useMeetingTranscription = (
       clearInterval(chunkIntervalTimerRef.current);
       chunkIntervalTimerRef.current = null;
     }
+    if (vadIntervalRef.current) {
+      clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        audioContextRef.current.close().catch(() => {});
+      } catch (e) {}
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+    speechDetectedRef.current = false;
+
     if (mediaRecorderRef.current) {
       try {
         if (mediaRecorderRef.current.state !== 'inactive') {

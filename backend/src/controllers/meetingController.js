@@ -23,8 +23,9 @@ import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import ChatMessage, { inMemoryChatMessages } from '../models/ChatMessage.js';
 import { getDbStatus } from '../config/db.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
-import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
-import { transcribeAudioChunk, validateTranscriptionCompleteness } from '../services/sttService.js';
+import { generateMeetingAiSummaryService, finalizeAndSummarizeMeeting } from '../services/aiSummaryService.js';
+import { transcribeAudioChunk, validateTranscriptionCompleteness, finalizeMeetingTranscription } from '../services/sttService.js';
+import { spoolAudioChunk } from '../services/audioSpoolService.js';
 
 export const extractRequestBaseUrl = (req) => {
   if (!req) return (process.env.APP_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
@@ -179,7 +180,8 @@ export const schedule = async (req, res, next) => {
  */
 export const getMeetings = async (req, res, next) => {
   try {
-    const data = await getUserMeetings(req.firebaseUid, req.user.email);
+    const userEmail = (req.user?.email || '').toLowerCase().trim();
+    const data = await getUserMeetings(req.firebaseUid, userEmail);
     return successResponse(res, 'Meetings retrieved successfully', data);
   } catch (error) {
     next(error);
@@ -306,7 +308,8 @@ export const reopenMeeting = async (req, res, next) => {
  */
 export const getInvitations = async (req, res, next) => {
   try {
-    const data = await getUserInvitationsCategorized(req.user.email, req.firebaseUid);
+    const userEmail = (req.user?.email || '').toLowerCase().trim();
+    const data = await getUserInvitationsCategorized(userEmail, req.firebaseUid);
     return successResponse(res, 'Invitations retrieved successfully', data);
   } catch (error) {
     next(error);
@@ -643,15 +646,36 @@ export const transcribeMeetingAudioChunk = async (req, res, next) => {
       return errorResponse(res, 'Meeting not found', 404);
     }
 
+    const resolvedMid = meeting.meetingId || meeting.meetingCode || id;
+    const finalChunkId = chunkId || `chk_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const finalSeq = Number(sequenceIndex) || 0;
+
+    // STEP 1: Persist atomically to disk (Write-Ahead Log)
+    try {
+      await spoolAudioChunk({
+        meetingId: resolvedMid,
+        chunkId: finalChunkId,
+        sequenceIndex: finalSeq,
+        speaker: speaker || req.user?.name || 'Participant',
+        speakerId: speakerId || req.firebaseUid || '',
+        mimeType,
+        languageHint,
+        timestamp: timestamp ? new Date(timestamp) : new Date(),
+        audioBase64,
+      });
+    } catch (spoolErr) {
+      return errorResponse(res, `Durable storage failure: ${spoolErr.message}`, 500);
+    }
+
     const audioBuffer = Buffer.from(audioBase64, 'base64');
     const segment = await transcribeAudioChunk({
-      meetingId: meeting.meetingId || meeting.meetingCode || id,
+      meetingId: resolvedMid,
       audioBuffer,
       mimeType,
       speakerName: speaker || req.user?.name || 'Participant',
       speakerId: speakerId || req.firebaseUid || '',
-      chunkId,
-      sequenceIndex: Number(sequenceIndex) || 0,
+      chunkId: finalChunkId,
+      sequenceIndex: finalSeq,
       timestamp: timestamp ? new Date(timestamp) : new Date(),
       languageHint,
     });
@@ -685,11 +709,44 @@ export const transcribeMeetingAudioChunk = async (req, res, next) => {
         }
       }
 
+      // Clean up WAL file upon verified persistence
+      try {
+        const { cleanupChunkWal } = await import('../services/audioSpoolService.js');
+        await cleanupChunkWal(resolvedMid, finalChunkId);
+      } catch (_) {}
+
       return successResponse(res, 'Chunk transcribed successfully', { segment: formatted });
     }
 
-    return successResponse(res, 'Chunk processed (silence or non-speech)', { segment: null, isSilence: true });
+    const isQueued = Boolean(segment?.queued || segment?.rateLimited);
+    if (!isQueued) {
+      try {
+        const { cleanupChunkWal } = await import('../services/audioSpoolService.js');
+        await cleanupChunkWal(resolvedMid, finalChunkId);
+      } catch (_) {}
+    }
+
+    return successResponse(res, isQueued ? 'Chunk queued for retry' : 'Chunk processed (silence)', {
+      segment: null,
+      isSilence: !isQueued,
+      queued: isQueued,
+      rateLimited: Boolean(segment?.rateLimited),
+      chunkId: finalChunkId,
+    });
   } catch (error) {
+    if (
+      error?.status === 429 ||
+      error?.message?.includes('429') ||
+      error?.message?.includes('quota') ||
+      error?.message?.includes('RESOURCE_EXHAUSTED')
+    ) {
+      return successResponse(res, 'Free-tier quota throttled, chunk queued in WAL', {
+        segment: null,
+        isSilence: false,
+        queued: true,
+        rateLimited: true,
+      });
+    }
     next(error);
   }
 };
@@ -771,7 +828,18 @@ export const generateMeetingAiSummary = async (req, res, next) => {
       });
     }
 
-    // 3. If existing meeting transcripts exist
+    // 3. If no input transcripts sent, finalize and recover from active store
+    if (activeTranscripts.length === 0) {
+      const finalizeReport = await finalizeMeetingTranscription({
+        meetingId: meeting.meetingId || meeting.meetingCode || id,
+        maxWaitMs: 8000,
+      });
+      if (Array.isArray(finalizeReport?.transcripts) && finalizeReport.transcripts.length > 0) {
+        activeTranscripts = finalizeReport.transcripts;
+      }
+    }
+
+    // 4. If existing meeting transcripts exist in database
     if (activeTranscripts.length === 0 && Array.isArray(meeting.transcripts) && meeting.transcripts.length > 0) {
       activeTranscripts = meeting.transcripts.map((t, idx) => ({
         id: t.id || `tr_${idx}`,
@@ -798,8 +866,9 @@ export const generateMeetingAiSummary = async (req, res, next) => {
       if (diffMs > 0) meetingDuration = Math.round(diffMs / 60000);
     }
 
-    // Generate AI Summary using our service
+    // Generate Full-Duration AI Summary using our hierarchical Map-Reduce service
     const aiSummaryData = await generateMeetingAiSummaryService({
+      meetingId: meeting.meetingId || meeting.meetingCode || id,
       title: meeting.title || 'Team Meeting',
       transcripts: activeTranscripts,
       participants: meeting.participants || [],
@@ -1066,23 +1135,12 @@ export const endMeetingSession = async (req, res, next) => {
       }
     }
 
-    // Auto-generate AI Summary if transcripts exist and not yet generated
-    if (Array.isArray(meeting.transcripts) && meeting.transcripts.length > 0 && !meeting.aiSummary?.isGenerated) {
-      generateMeetingAiSummaryService({
-        title: meeting.title || 'Team Meeting',
-        transcripts: meeting.transcripts,
-        participants: finalParticipants,
-        durationMinutes,
-      }).then(async (summary) => {
-        if (connected && meeting._id) {
-          await Meeting.findByIdAndUpdate(meeting._id, { $set: { aiSummary: summary } });
-        } else if (resultMeeting) {
-          resultMeeting.aiSummary = summary;
-        }
-      }).catch((aiErr) => {
-        console.warn('[MeetingController] Auto AI Summary generation notice on end session:', aiErr.message);
-      });
-    }
+    // Auto-generate Full-Duration AI Summary (waits for in-flight chunks, recovers failed chunks, runs Map-Reduce)
+    finalizeAndSummarizeMeeting(meeting._id || meeting.meetingId, {
+      maxWaitMs: 10000,
+    }).catch((aiErr) => {
+      console.warn('[MeetingController] Auto Full-Duration AI Summary notice on end session:', aiErr.message);
+    });
 
     // Trigger automatic missed-meeting email dispatch for invitees who never joined
     checkAndDispatchMissedMeetingEmails(meeting._id || meeting.meetingId).catch((err) => {

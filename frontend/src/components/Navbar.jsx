@@ -40,7 +40,7 @@ export const Navbar = ({ invitations = [], onRespondInvite, onOpenCreate, onOpen
 
   const handleLogout = async () => {
     await logout();
-    navigate('/login');
+    navigate('/');
   };
 
   const handleStatusChange = async (status) => {

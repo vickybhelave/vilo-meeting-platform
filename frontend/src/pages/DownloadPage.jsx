@@ -51,7 +51,9 @@ export const DownloadPage = () => {
             version: '1.2.0',
             title: 'Vilo for Windows',
             description: 'Standalone desktop meeting app for Windows 10 & 11 with system audio, floating window, and auto-updates.',
-            fileSize: '84.2 MB',
+            fileSize: '81.2 MB',
+            fileSizeBytes: 85094667,
+            sha256: '5aae293bad75567398d7ba56a04d0c8c41f9964d58e23cc4806936dce9c100cc',
             fileName: 'vilo-setup-1.2.0.exe',
             minOsVersion: 'Windows 10 / 11 (64-bit)',
             releaseNotes: [
@@ -299,7 +301,7 @@ export const DownloadPage = () => {
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>File Size:</span>
-                    <span className="font-semibold text-slate-200">{windowsRelease.fileSize || '68.5 MB'}</span>
+                    <span className="font-semibold text-slate-200">{windowsRelease.fileSize || '81.2 MB'}</span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>Version:</span>

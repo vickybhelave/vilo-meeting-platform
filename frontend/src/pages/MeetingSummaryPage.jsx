@@ -31,11 +31,13 @@ import {
   Award,
   AlertCircle,
   UserCheck,
-  HelpCircle
+  HelpCircle,
+  MessageSquare,
 } from 'lucide-react';
 import { meetingService } from '../services/meetingService.js';
 import { useAuth } from '../hooks/useAuth.js';
 import UserAvatar from '../components/UserAvatar.jsx';
+import { getSocket } from '../services/socket.js';
 
 export const MeetingSummaryPage = () => {
   const { id } = useParams();
@@ -103,6 +105,60 @@ export const MeetingSummaryPage = () => {
       loadSummaryData();
     }
   }, [id]);
+
+  // Real-time socket & polling synchronization for summary generation progress
+  useEffect(() => {
+    const socket = getSocket();
+    if (!socket || !id) return;
+
+    const handleProgress = (prog) => {
+      setAiSummary((prev) => ({
+        ...prev,
+        status: 'processing',
+        progress: prog.progress !== undefined ? prog.progress : prev?.progress,
+        currentStage: prog.stage || prev?.currentStage,
+        completedBatches: prog['aiSummary.completedBatches'] || prev?.completedBatches,
+        totalBatches: prog['aiSummary.totalBatches'] || prev?.totalBatches,
+      }));
+    };
+
+    const handleReady = ({ summary }) => {
+      if (summary) {
+        setAiSummary(summary);
+      }
+    };
+
+    socket.on('meeting:summary-progress', handleProgress);
+    socket.on('meeting:summary-ready', handleReady);
+
+    return () => {
+      socket.off('meeting:summary-progress', handleProgress);
+      socket.off('meeting:summary-ready', handleReady);
+    };
+  }, [id]);
+
+  // Polling fallback while summary is actively processing in the background
+  useEffect(() => {
+    let pollInterval = null;
+    if (aiSummary?.status === 'processing' || isRegenerating) {
+      pollInterval = setInterval(async () => {
+        try {
+          const res = await meetingService.getMeetingSummary(id);
+          const data = res?.data || res;
+          if (data?.aiSummary) {
+            setAiSummary(data.aiSummary);
+            if (data.aiSummary.status !== 'processing') {
+              setIsRegenerating(false);
+              clearInterval(pollInterval);
+            }
+          }
+        } catch (_) {}
+      }, 3000);
+    }
+    return () => {
+      if (pollInterval) clearInterval(pollInterval);
+    };
+  }, [id, aiSummary?.status, isRegenerating]);
 
   // Audio/Playback progress tracker
   useEffect(() => {
@@ -526,16 +582,72 @@ export const MeetingSummaryPage = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fadeIn">
             {/* Left 2 Cols: Executive Overview, Key Points, Decisions */}
             <div className="lg:col-span-2 space-y-6">
-              {/* Completeness & Validation Banner */}
-              {aiSummary?.validation && (
-                <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>Summary Accuracy Validated ({aiSummary.validation.completenessScore}% Audio Completeness)</span>
+              {/* Live Full-Duration Summary Generation Progress Bar */}
+              {(aiSummary?.status === 'processing' || isRegenerating) && (
+                <div className="p-5 rounded-3xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <RefreshCw className="w-4 h-4 text-indigo-600 dark:text-indigo-400 animate-spin" />
+                      <span className="font-bold text-slate-900 dark:text-white text-sm">
+                        Generating Complete Full-Duration Meeting Summary
+                      </span>
+                    </div>
+                    <span className="font-bold text-indigo-600 dark:text-indigo-400 text-xs">
+                      {aiSummary?.progress || 25}%
+                    </span>
                   </div>
-                  <span className="text-emerald-700 dark:text-emerald-400 text-[11px] font-medium">
-                    {aiSummary.validation.uniqueSpeakersCount} speakers analyzed
-                  </span>
+
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    {aiSummary?.currentStage || 'Partitioning meeting into chronological discussion sections...'}
+                  </p>
+
+                  <div className="w-full bg-indigo-100 dark:bg-indigo-900/60 rounded-full h-2.5 overflow-hidden">
+                    <div
+                      className="bg-indigo-600 h-2.5 rounded-full transition-all duration-500 ease-out"
+                      style={{ width: `${Math.max(8, aiSummary?.progress || 15)}%` }}
+                    />
+                  </div>
+
+                  {aiSummary?.totalBatches > 1 && (
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+                      <span>Section {aiSummary?.completedBatches || 0} of {aiSummary?.totalBatches} processed</span>
+                      <span>Hierarchical Map-Reduce Batching Active</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Completeness & Honest Status Banner */}
+              {aiSummary && aiSummary.status !== 'processing' && (
+                <div
+                  className={`p-4 rounded-2xl border text-xs flex items-center justify-between ${
+                    aiSummary.status === 'partially_completed' || (aiSummary.completenessScore && aiSummary.completenessScore < 98)
+                      ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/50 text-amber-900 dark:text-amber-200'
+                      : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/50 text-emerald-900 dark:text-emerald-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    {aiSummary.status === 'partially_completed' || (aiSummary.completenessScore && aiSummary.completenessScore < 98) ? (
+                      <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span>
+                      {aiSummary.status === 'partially_completed'
+                        ? `Partially Completed Summary (${aiSummary.completenessScore || 90}% Audio Covered)`
+                        : `Complete Full-Duration Summary (100% Transcript Covered)`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {aiSummary.isHeuristicFallback && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                        Heuristic NLP Fallback
+                      </span>
+                    )}
+                    <span className="text-[11px] opacity-80">
+                      {aiSummary.totalBatches ? `${aiSummary.totalBatches} discussion section(s) synthesized` : `${transcripts.length} dialogue turns analyzed`}
+                    </span>
+                  </div>
                 </div>
               )}
 
@@ -548,16 +660,20 @@ export const MeetingSummaryPage = () => {
                     </div>
                     <div>
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        AI Executive Overview
+                        {aiSummary?.isHeuristicFallback ? 'Heuristic Executive Overview' : 'AI Executive Overview'}
                       </h3>
-                      <p className="text-xs text-slate-400">Synthesized from real conversation transcript</p>
+                      <p className="text-xs text-slate-400">
+                        {aiSummary?.isHeuristicFallback
+                          ? 'Synthesized via rule-based NLP fallback engine (AI quota exhausted or offline)'
+                          : 'Synthesized from real conversation transcript'}
+                      </p>
                     </div>
                   </div>
                   <button
                     onClick={handleRegenerateSummary}
                     disabled={isRegenerating}
-                    className="p-2 rounded-xl text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/30 transition"
-                    title="Regenerate with Gemini"
+                    className="p-2 rounded-xl text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/30 transition cursor-pointer"
+                    title="Regenerate Full Summary"
                   >
                     <RefreshCw className={`w-4 h-4 ${isRegenerating ? 'animate-spin' : ''}`} />
                   </button>
@@ -586,6 +702,61 @@ export const MeetingSummaryPage = () => {
                   </div>
                 )}
               </div>
+
+              {/* Complete Discussion Summary Timeline (Map-Reduce Section Breakdown) */}
+              {aiSummary?.discussionTimeline?.length > 0 && (
+                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold">
+                        <Calendar className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Complete Discussion Summary & Timeline
+                        </h3>
+                        <p className="text-xs text-slate-400">Chronological section-by-section breakdown across the entire meeting</p>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold">
+                      {aiSummary.discussionTimeline.length} Sections
+                    </span>
+                  </div>
+
+                  <div className="space-y-4 pt-2">
+                    {aiSummary.discussionTimeline.map((phase, idx) => (
+                      <div
+                        key={idx}
+                        className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-300 font-mono text-[11px] font-bold">
+                            {phase.timeRange}
+                          </span>
+                          <h4 className="text-xs font-bold text-slate-900 dark:text-white flex-1 truncate">
+                            {phase.phaseTitle}
+                          </h4>
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {phase.summary}
+                        </p>
+                        {phase.keyTopics?.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {phase.keyTopics.map((topic, tIdx) => (
+                              <span
+                                key={tIdx}
+                                className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-slate-200/60 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300"
+                              >
+                                #{topic}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Key Discussion Points Card */}
               <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
@@ -640,25 +811,107 @@ export const MeetingSummaryPage = () => {
                 )}
               </div>
 
-              {/* Questions & Unresolved Issues Card */}
-              {aiSummary?.questions?.length > 0 && (
+              {/* Questions & Answers Card */}
+              {((aiSummary?.qaItems && aiSummary.qaItems.length > 0) || (aiSummary?.questions && aiSummary.questions.length > 0)) && (
                 <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
                   <div className="flex items-center gap-2.5">
                     <div className="w-8 h-8 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold">
                       <HelpCircle className="w-4 h-4" />
                     </div>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                      Questions & Unresolved Issues
-                    </h3>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Questions & Answers
+                      </h3>
+                      <p className="text-xs text-slate-400">Questions raised during dialogue and their resolved consensus</p>
+                    </div>
                   </div>
-                  <ul className="space-y-2.5">
-                    {aiSummary.questions.map((q, idx) => (
-                      <li key={idx} className="flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
-                        <span className="text-amber-500 font-bold shrink-0 mt-0.5">•</span>
-                        <span>{q}</span>
-                      </li>
+
+                  <div className="space-y-3">
+                    {aiSummary?.qaItems?.length > 0 ? (
+                      aiSummary.qaItems.map((qa, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3.5 rounded-2xl bg-amber-50/40 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                            <span className="text-amber-600 font-bold shrink-0">Q:</span>
+                            <p className="flex-1">{qa.question}</p>
+                            {qa.askedBy && (
+                              <span className="text-[10px] text-slate-400 font-normal shrink-0">
+                                {qa.askedBy} {qa.timestamp ? `(${qa.timestamp})` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {qa.answer && (
+                            <div className="flex items-start gap-2 text-slate-700 dark:text-slate-300 pl-4 border-l-2 border-amber-300 dark:border-amber-700">
+                              <span className="text-emerald-600 dark:text-emerald-400 font-bold shrink-0">A:</span>
+                              <p className="flex-1">{qa.answer}</p>
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {aiSummary.questions.map((q, idx) => (
+                          <li key={idx} className="flex items-start gap-3 text-sm text-slate-700 dark:text-slate-300">
+                            <span className="text-amber-500 font-bold shrink-0 mt-0.5">•</span>
+                            <span>{q}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Participant Key Contributions Card */}
+              {(aiSummary?.participantContributions?.length > 0 || aiSummary?.insights?.speakers?.length > 0) && (
+                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center font-bold">
+                      <Users className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Participant Contributions
+                      </h3>
+                      <p className="text-xs text-slate-400">Speaker identification and core contributions across discussion phases</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {(aiSummary.participantContributions || aiSummary.insights.speakers).map((sp, idx) => (
+                      <div
+                        key={idx}
+                        className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2.5">
+                            <UserAvatar user={{ name: sp.name }} className="w-7 h-7 text-xs font-bold" />
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">{sp.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400">
+                              {sp.speakingTimeFormatted || formatSeconds(sp.durationSec)}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-lg bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 text-[10px] font-bold">
+                              {sp.percentage}%
+                            </span>
+                          </div>
+                        </div>
+
+                        {sp.keyContributions?.length > 0 && (
+                          <ul className="space-y-1 pl-2 border-l-2 border-purple-200 dark:border-purple-800">
+                            {sp.keyContributions.map((item, cIdx) => (
+                              <li key={cIdx} className="text-xs text-slate-600 dark:text-slate-300">
+                                • {item}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 </div>
               )}
             </div>
@@ -1106,27 +1359,59 @@ export const MeetingSummaryPage = () => {
                 </div>
               )}
 
-              {/* Speaker Stats Grid */}
+              {/* Speaker Stats Grid with Detailed Contributions */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
-                {(aiSummary?.insights?.speakers || []).map((sp) => (
-                  <div
-                    key={sp.name}
-                    className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-3">
-                      <UserAvatar user={{ name: sp.name }} className="w-10 h-10 text-sm font-bold" />
-                      <div>
-                        <h4 className="text-xs font-bold text-slate-900 dark:text-white">{sp.name}</h4>
-                        <span className="text-[11px] text-slate-400">
-                          {formatSeconds(sp.durationSec)} spoken
+                {(aiSummary?.insights?.speakers || []).map((sp) => {
+                  const contribObj = (aiSummary?.participantContributions || []).find(
+                    (p) => p.name?.toLowerCase() === sp.name?.toLowerCase()
+                  );
+                  const contributions = contribObj?.keyContributions || sp.keyContributions || [];
+                  const turns = contribObj?.turns || sp.turns || 0;
+                  const words = contribObj?.words || sp.words || 0;
+
+                  return (
+                    <div
+                      key={sp.name}
+                      className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-800 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <UserAvatar user={{ name: sp.name }} className="w-10 h-10 text-sm font-bold" />
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-900 dark:text-white">{sp.name}</h4>
+                            <span className="text-[11px] text-slate-400">
+                              {sp.speakingTimeFormatted || formatSeconds(sp.durationSec)} spoken
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-sm font-black text-purple-600 dark:text-purple-400">
+                          {sp.percentage}%
                         </span>
                       </div>
+
+                      <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
+                        <span>{turns} dialogue turn{turns !== 1 ? 's' : ''}</span>
+                        <span>•</span>
+                        <span>{words} word{words !== 1 ? 's' : ''}</span>
+                      </div>
+
+                      {contributions.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                            Key Focus & Contributions
+                          </span>
+                          <ul className="space-y-1">
+                            {contributions.slice(0, 3).map((item, idx) => (
+                              <li key={idx} className="text-xs text-slate-600 dark:text-slate-300 leading-snug">
+                                • {item}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </div>
-                    <span className="text-sm font-black text-purple-600 dark:text-purple-400">
-                      {sp.percentage}%
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

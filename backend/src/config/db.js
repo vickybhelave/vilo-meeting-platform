@@ -35,7 +35,10 @@ export const connectDB = async () => {
     });
     mongoose.connection.on('reconnected', () => {
       isConnected = true;
-      logger.info('[MongoDB] Connection re-established successfully.');
+      logger.info('[MongoDB] Connection re-established successfully. Draining persistent audio spools...');
+      import('../services/audioSpoolService.js')
+        .then(({ drainAllSpools }) => drainAllSpools())
+        .catch((err) => logger.warn(`[Audio Spool] Reconnect drain note: ${err.message}`));
     });
 
     const conn = await mongoose.connect(mongoUri, {

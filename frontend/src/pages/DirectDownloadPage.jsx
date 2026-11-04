@@ -22,6 +22,16 @@ export const DirectDownloadPage = ({ defaultPlatform = '' }) => {
 
   const [downloadStarted, setDownloadStarted] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
+  const [release, setRelease] = useState(null);
+
+  useEffect(() => {
+    downloadService
+      .getPlatformRelease(platform)
+      .then((rel) => {
+        if (rel) setRelease(rel);
+      })
+      .catch(() => {});
+  }, [platform]);
 
   useEffect(() => {
     // Automatically initiate download for Windows and Android
@@ -81,8 +91,8 @@ export const DirectDownloadPage = ({ defaultPlatform = '' }) => {
             {/* Progress Card */}
             <div className="p-6 rounded-3xl bg-slate-900 border border-slate-800 space-y-4 max-w-lg mx-auto text-center">
               <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>File: <strong>vilo-setup-1.2.0.exe</strong></span>
-                <span>Size: <strong>84.2 MB</strong></span>
+                <span>File: <strong>{release?.fileName || (platform === 'windows' ? 'vilo-setup-1.2.0.exe' : 'vilo-app-1.2.0.apk')}</strong></span>
+                <span>Size: <strong>{release?.fileSize || (platform === 'windows' ? '81.2 MB' : '18.4 MB')}</strong></span>
               </div>
 
               <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">

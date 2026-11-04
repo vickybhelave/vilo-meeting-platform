@@ -5,6 +5,7 @@ import {
   signInWithPopup,
   signOut,
   onAuthStateChanged,
+  onIdTokenChanged,
 } from 'firebase/auth';
 
 /**
@@ -105,5 +106,5 @@ export const signOutFromFirebase = async () => {
   }
 };
 
-export { onAuthStateChanged };
+export { onAuthStateChanged, onIdTokenChanged };
 export default app;

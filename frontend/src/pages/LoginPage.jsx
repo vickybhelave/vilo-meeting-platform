@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   Calendar,
   Users,
@@ -11,7 +11,6 @@ import LoadingSpinner from '../components/LoadingSpinner.jsx';
 import { ViloLogoMark, ViloWingedWordmark } from '../components/ViloLogo.jsx';
 import JoinMeetingModal from '../components/JoinMeetingModal.jsx';
 
-import { useLocation } from 'react-router-dom';
 import { getValidatedRedirectUrl } from '../utils/urlValidator.js';
 
 export const LoginPage = () => {
@@ -68,7 +67,7 @@ export const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen lg:h-screen w-full grid grid-cols-1 lg:grid-cols-2 bg-gradient-to-br from-[#0a3899] via-[#02257d] to-[#01144a] lg:bg-white dark:lg:bg-[#0c0e14] selection:bg-blue-500 selection:text-white overflow-y-auto lg:overflow-hidden select-none">
+    <div className="min-h-screen lg:h-screen w-full grid grid-cols-1 lg:grid-cols-2 bg-gradient-to-br from-[#0a3899] via-[#02257d] to-[#01144a] lg:bg-white selection:bg-blue-500 selection:text-white overflow-y-auto lg:overflow-hidden select-none">
       {/* ======================================================== */}
       {/* TOP / LEFT: Deep Royal Blue Brand & Features Showcase    */}
       {/* ======================================================== */}
@@ -84,11 +83,15 @@ export const LoginPage = () => {
         <div className="absolute -bottom-24 -right-24 w-[380px] h-[380px] rounded-full bg-blue-500/20 blur-3xl pointer-events-none select-none" />
         <div className="absolute -bottom-16 -right-16 w-72 h-72 rounded-tl-[160px] bg-gradient-to-tl from-blue-600/30 to-cyan-500/10 pointer-events-none select-none" />
 
-        {/* Top Header Logo (Centered on mobile, left on desktop) */}
-        <div className="flex items-center justify-center lg:justify-start gap-2.5 sm:gap-3 relative z-10 shrink-0 pt-1 lg:pt-0">
+        {/* Top Header Logo (Links back to About Website) */}
+        <Link
+          to="/"
+          className="flex items-center justify-center lg:justify-start gap-2.5 sm:gap-3 relative z-10 shrink-0 pt-1 lg:pt-0 hover:opacity-90 transition-opacity"
+          title="Return to Vilo Website"
+        >
           <ViloLogoMark className="w-8 h-8 xs:w-9 xs:h-9 sm:w-11 sm:h-11 shrink-0 drop-shadow-md" />
           <ViloWingedWordmark variant="white" className="h-5.5 xs:h-6 sm:h-7.5 w-auto object-contain drop-shadow-sm" />
-        </div>
+        </Link>
 
         {/* Center Content Block - Fully Responsive */}
         <div className="my-auto py-2 sm:py-3 lg:py-2 relative z-10 max-w-lg mx-auto lg:mx-0 w-full">
@@ -239,8 +242,9 @@ export const LoginPage = () => {
 
       {/* ======================================================== */}
       {/* BOTTOM SHEET (MOBILE) / RIGHT COLUMN (DESKTOP)            */}
+      {/* Always Pure Crisp White regardless of OS/PC Dark Mode     */}
       {/* ======================================================== */}
-      <div className="flex flex-col justify-center items-center px-4 xs:px-6 sm:px-12 lg:px-16 pt-5 xs:pt-6 pb-6 xs:pb-8 lg:py-8 bg-white dark:bg-[#0c0e14] relative rounded-t-[28px] xs:rounded-t-[34px] lg:rounded-none shadow-[0_-12px_40px_rgba(0,0,0,0.25)] lg:shadow-none -mt-3.5 lg:mt-0 z-20 shrink-0 lg:h-full lg:overflow-hidden">
+      <div className="flex flex-col justify-center items-center px-4 xs:px-6 sm:px-12 lg:px-16 pt-5 xs:pt-6 pb-6 xs:pb-8 lg:py-8 !bg-white text-slate-900 relative rounded-t-[28px] xs:rounded-t-[34px] lg:rounded-none shadow-[0_-12px_40px_rgba(0,0,0,0.12)] lg:shadow-none -mt-3.5 lg:mt-0 z-20 shrink-0 lg:h-full lg:overflow-hidden">
         <div className="w-full max-w-[360px] sm:max-w-[420px] mx-auto text-center my-auto">
           {/* Top Centered Brand Logo */}
           <div className="flex items-center justify-center gap-2.5 mb-3 xs:mb-4 lg:mb-7">
@@ -249,10 +253,10 @@ export const LoginPage = () => {
           </div>
 
           {/* Welcome back / Join Meeting Header */}
-          <h2 className="text-xl xs:text-2xl sm:text-[28px] font-extrabold text-slate-900 dark:text-white tracking-tight mb-1">
+          <h2 className="text-xl xs:text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight mb-1">
             {pendingMeetingTarget ? 'Join Meeting with Google' : 'Welcome back'}
           </h2>
-          <p className="text-xs xs:text-sm text-slate-500 dark:text-slate-400 mb-4 xs:mb-5 lg:mb-8 font-normal">
+          <p className="text-xs xs:text-sm text-slate-500 mb-4 xs:mb-5 lg:mb-8 font-normal">
             {pendingMeetingTarget
               ? 'Sign in with your Google account to access and join this meeting'
               : 'Sign in to continue to your account'}
@@ -260,7 +264,7 @@ export const LoginPage = () => {
 
           {/* Error Alert Display */}
           {(error || authError) && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 text-xs flex items-center gap-2.5 text-left animate-fadeIn">
+            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-xs flex items-center gap-2.5 text-left animate-fadeIn">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-500" />
               <span>{error || authError}</span>
             </div>
@@ -271,7 +275,7 @@ export const LoginPage = () => {
             type="button"
             onClick={handleGoogleClick}
             disabled={loading}
-            className="w-full flex items-center justify-center gap-3 py-3 px-5 rounded-xl xs:rounded-2xl bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-900 dark:text-white font-bold text-sm xs:text-[15px] border-[1.5px] border-slate-300/90 hover:border-slate-400 dark:border-slate-600 dark:hover:border-slate-500 shadow-[0_2px_8px_rgba(0,0,0,0.06)] hover:shadow-[0_4px_16px_rgba(0,0,0,0.1)] transition-all duration-150 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+            className="w-full flex items-center justify-center gap-3 py-3 px-5 rounded-xl xs:rounded-2xl !bg-white hover:!bg-slate-50 !text-slate-800 font-bold text-sm xs:text-[15px] border-[1.5px] border-slate-300 hover:border-slate-400 shadow-[0_2px_8px_rgba(0,0,0,0.06)] hover:shadow-[0_4px_16px_rgba(0,0,0,0.1)] transition-all duration-150 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
           >
             {loading ? (
               <LoadingSpinner size="sm" />
@@ -303,8 +307,8 @@ export const LoginPage = () => {
 
           {/* Horizontal Divider with "or" */}
           <div className="relative my-3.5 xs:my-4.5 lg:my-7 flex items-center justify-center">
-            <div className="w-full border-t border-slate-200 dark:border-slate-700" />
-            <span className="absolute px-3 bg-white dark:bg-[#0c0e14] text-xs text-slate-500 dark:text-slate-400 font-medium">
+            <div className="w-full border-t border-slate-200" />
+            <span className="absolute px-3 !bg-white text-xs text-slate-500 font-medium">
               or
             </span>
           </div>
@@ -314,17 +318,17 @@ export const LoginPage = () => {
             <button
               type="button"
               onClick={() => setShowJoinModal(true)}
-              className="text-xs xs:text-sm font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition cursor-pointer"
+              className="text-xs xs:text-sm font-semibold text-blue-600 hover:text-blue-700 transition cursor-pointer"
             >
               Use meeting code to join
             </button>
           </div>
 
           {/* Download Center Banner Link */}
-          <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-slate-800/60 text-center">
+          <div className="mt-4 pt-3 border-t border-slate-200/80 text-center">
             <Link
-              to="/download"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-600 dark:text-purple-400 hover:text-purple-500 transition"
+              to="/about#download"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-600 hover:text-purple-700 transition"
             >
               <span>Download Vilo for Windows, Android & iPhone</span>
               <span>&rarr;</span>
@@ -332,7 +336,7 @@ export const LoginPage = () => {
           </div>
 
           {/* Footer Terms & Privacy */}
-          <div className="mt-4 xs:mt-5 lg:mt-10 text-[11px] xs:text-xs text-slate-500 dark:text-slate-400 font-medium space-y-0.5 text-center">
+          <div className="mt-4 xs:mt-5 lg:mt-10 text-[11px] xs:text-xs text-slate-500 font-medium space-y-0.5 text-center">
             <p>By continuing, you agree to VILO's</p>
             <p>
               <a
@@ -341,7 +345,7 @@ export const LoginPage = () => {
                   e.preventDefault();
                   alert('VILO Terms of Service: Standard enterprise video conferencing terms apply.');
                 }}
-                className="text-blue-600 hover:underline dark:text-blue-400 font-medium"
+                className="text-blue-600 hover:underline font-medium"
               >
                 Terms of Service
               </a>
@@ -352,7 +356,7 @@ export const LoginPage = () => {
                   e.preventDefault();
                   alert('VILO Privacy Policy: We protect your meeting data and identity privacy.');
                 }}
-                className="text-blue-600 hover:underline dark:text-blue-400 font-medium"
+                className="text-blue-600 hover:underline font-medium"
               >
                 Privacy Policy
               </a>

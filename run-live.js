@@ -5,6 +5,7 @@ import { spawn } from 'child_process';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import fs from 'fs';
 
 const PORT = process.env.PORT || 5000;
 
@@ -34,14 +35,14 @@ serverProcess.on('error', (err) => {
 
 let tunnelSpawned = false;
 
-function probeServer(retries = 60) {
+function probeServer(retries = 120) {
   if (retries <= 0 || tunnelSpawned) {
     if (!tunnelSpawned) startPublicTunnel();
     return;
   }
-  const req = http.get(`http://127.0.0.1:${PORT}`, () => {
+  const req = http.get(`http://127.0.0.1:${PORT}/api/health`, (res) => {
     if (!tunnelSpawned) {
-      console.log(`[Live] Server is responding on http://127.0.0.1:${PORT}! Initializing Cloudflare tunnel...`);
+      console.log(`[Live] Server is responding on http://127.0.0.1:${PORT}/api/health! Initializing Cloudflare tunnel...`);
       startPublicTunnel();
     }
   });
@@ -72,6 +73,9 @@ function startPublicTunnel() {
     if (match && !printedUrl) {
       printedUrl = true;
       const publicUrl = match[0];
+      try {
+        fs.writeFileSync(path.resolve('./scratch/active_tunnel_url.txt'), publicUrl, 'utf8');
+      } catch (_) {}
       console.log('\n============================================================');
       console.log('🚀 VILO MEETING PLATFORM IS LIVE!');
       console.log('============================================================');
@@ -92,7 +96,9 @@ function startPublicTunnel() {
   });
 
   cf.on('exit', (code) => {
-    console.log('[Live] Cloudflared process exited with code', code);
+    console.log('[Live] Cloudflared process exited with code', code, '- auto-restarting in 3s...');
+    tunnelSpawned = false;
+    setTimeout(() => startPublicTunnel(), 3000);
   });
 }
 

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { STORAGE_KEYS } from '../utils/constants.js';
 import { getValidatedRedirectUrl } from '../utils/urlValidator.js';
+import { auth } from '../firebase.js';
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '/api',
@@ -24,14 +25,62 @@ api.interceptors.request.use(
   }
 );
 
-// Response interceptor: Handle 401s, clear invalid session, and preserve return path to meeting
+// Queue for concurrent requests awaiting token refresh
+let isRefreshing = false;
+let failedQueue = [];
+
+const processQueue = (error, token = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
+};
+
+// Response interceptor: Auto-refresh expired tokens silently, retry failed requests
 api.interceptors.response.use(
   (response) => {
     return response.data;
   },
-  (error) => {
-    if (error.response && error.response.status === 401) {
-      // Clear token if expired or unauthorized
+  async (error) => {
+    const originalRequest = error.config;
+
+    if (error.response && error.response.status === 401 && originalRequest && !originalRequest._retry) {
+      // Check if user is still signed in to Firebase client
+      if (typeof window !== 'undefined' && auth && auth.currentUser) {
+        if (isRefreshing) {
+          return new Promise((resolve, reject) => {
+            failedQueue.push({ resolve, reject });
+          })
+            .then((freshToken) => {
+              originalRequest.headers.Authorization = `Bearer ${freshToken}`;
+              return api(originalRequest);
+            })
+            .catch((err) => Promise.reject(err));
+        }
+
+        originalRequest._retry = true;
+        isRefreshing = true;
+
+        try {
+          // Request fresh unexpired token directly from Google/Firebase
+          const freshToken = await auth.currentUser.getIdToken(true);
+          localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, freshToken);
+          originalRequest.headers.Authorization = `Bearer ${freshToken}`;
+          processQueue(null, freshToken);
+          isRefreshing = false;
+          return api(originalRequest);
+        } catch (refreshErr) {
+          console.warn('[API Auth] Silent token refresh failed:', refreshErr?.message || refreshErr);
+          processQueue(refreshErr, null);
+          isRefreshing = false;
+        }
+      }
+
+      // If no active Firebase user or refresh failed, clear session and redirect cleanly
       if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
         localStorage.removeItem(STORAGE_KEYS.USER_DATA);
@@ -49,6 +98,7 @@ api.interceptors.response.use(
         }
       }
     }
+
     return Promise.reject(
       error.response?.data?.message || error.message || 'An unexpected error occurred'
     );

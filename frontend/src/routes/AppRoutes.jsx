@@ -17,6 +17,7 @@ import CalendarPage from '../pages/CalendarPage.jsx';
 import AnalyticsPage from '../pages/AnalyticsPage.jsx';
 import AdminPage from '../pages/AdminPage.jsx';
 import MeetingSummaryPage from '../pages/MeetingSummaryPage.jsx';
+import AboutPage from '../pages/AboutPage.jsx';
 import DownloadPage from '../pages/DownloadPage.jsx';
 import DirectDownloadPage from '../pages/DirectDownloadPage.jsx';
 import SuperAdminRoute from './SuperAdminRoute.jsx';
@@ -24,21 +25,31 @@ import NotFoundPage from '../pages/NotFoundPage.jsx';
 import { useAuth } from '../hooks/useAuth.js';
 import { STORAGE_KEYS } from '../utils/constants.js';
 
-const RootRedirect = () => {
+/**
+ * App Entry Point (/app):
+ * - If user has an active session -> directly routes to Dashboard
+ * - If unauthenticated -> redirects to Login with redirect to Dashboard
+ */
+const AppEntryPoint = () => {
   const { isAuthenticated } = useAuth();
-  const hasToken = typeof window !== 'undefined' && Boolean(localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN));
+  const hasToken =
+    typeof window !== 'undefined' && Boolean(localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN));
 
   if (hasToken || isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }
-  return <Navigate to="/login" replace />;
+  return <Navigate to="/login?redirect=/dashboard" replace />;
 };
 
 export const AppRoutes = () => {
   return (
     <Routes>
-      {/* Root redirect */}
-      <Route path="/" element={<RootRedirect />} />
+      {/* Public Marketing & About Pages */}
+      <Route path="/" element={<AboutPage />} />
+      <Route path="/about" element={<AboutPage />} />
+
+      {/* Vilo App Entry Route */}
+      <Route path="/app" element={<AppEntryPoint />} />
 
       {/* Public Auth Routes */}
       <Route

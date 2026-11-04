@@ -8,22 +8,26 @@ let tray = null;
 const isDev = !app.isPackaged || process.env.NODE_ENV === 'development';
 const ICON_PATH = path.join(__dirname, 'icon.ico');
 
-// Live Production Cloud/Tunnel Endpoint for installed clients outside localhost
+// Default fallback server endpoint
 const PRODUCTION_FALLBACK_URL =
   process.env.VILO_PRODUCTION_URL ||
   process.env.APP_BASE_URL ||
-  'https://exercise-alaska-actors-alexandria.trycloudflare.com';
+  'http://localhost:5000';
 
 /**
  * Resolve Server URL hierarchically:
  * 1. Environment Variable VILO_SERVER_URL
  * 2. User-configured custom endpoint in %APPDATA%/Vilo/vilo-config.json
- * 3. In production desktop packages (not dev): Default to live HTTPS production domain
- * 4. In development mode on host machine: Default to local server (http://localhost:5000)
+ * 3. Active tunnel URL recorded by run-live.js if present
+ * 4. Default to local server (http://localhost:5000)
  */
 function getAppServerUrl() {
   if (process.env.VILO_SERVER_URL && process.env.VILO_SERVER_URL.trim()) {
-    return process.env.VILO_SERVER_URL.trim().replace(/\/+$/, '');
+    try {
+      return new URL(process.env.VILO_SERVER_URL.trim()).origin;
+    } catch {
+      return process.env.VILO_SERVER_URL.trim().replace(/\/+$/, '');
+    }
   }
 
   try {
@@ -31,27 +35,50 @@ function getAppServerUrl() {
     if (fs.existsSync(configPath)) {
       const data = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       if (data.serverUrl && data.serverUrl.trim()) {
-        return data.serverUrl.trim().replace(/\/+$/, '');
+        try {
+          return new URL(data.serverUrl.trim()).origin;
+        } catch {
+          return data.serverUrl.trim().replace(/\/+$/, '');
+        }
       }
     }
   } catch (e) {
     console.warn('[Vilo Electron] Config parse notice:', e.message);
   }
 
-  // Production desktop apps default to live cloud HTTPS domain so they never depend on localhost
-  if (!isDev) {
-    return PRODUCTION_FALLBACK_URL;
-  }
+  // Check if run-live.js has recorded an active cloud tunnel URL
+  try {
+    const possiblePaths = [
+      path.join(__dirname, '..', 'scratch', 'active_tunnel_url.txt'),
+      path.join(__dirname, '..', 'active_tunnel_url.txt'),
+    ];
+    for (const p of possiblePaths) {
+      if (fs.existsSync(p)) {
+        const liveUrl = fs.readFileSync(p, 'utf8').trim();
+        if (liveUrl && liveUrl.startsWith('https://')) {
+          try {
+            return new URL(liveUrl).origin;
+          } catch {}
+        }
+      }
+    }
+  } catch (_) {}
 
   return 'http://localhost:5000';
 }
 
 function saveAppServerUrl(newUrl) {
   try {
+    let cleanUrl = (newUrl || '').trim();
+    try {
+      cleanUrl = new URL(cleanUrl).origin;
+    } catch {
+      cleanUrl = cleanUrl.replace(/\/+$/, '');
+    }
     const userData = app.getPath('userData');
     if (!fs.existsSync(userData)) fs.mkdirSync(userData, { recursive: true });
     const configPath = path.join(userData, 'vilo-config.json');
-    fs.writeFileSync(configPath, JSON.stringify({ serverUrl: newUrl.trim() }, null, 2), 'utf8');
+    fs.writeFileSync(configPath, JSON.stringify({ serverUrl: cleanUrl }, null, 2), 'utf8');
     return true;
   } catch (e) {
     console.error('[Vilo Electron] Failed to save server URL:', e.message);
@@ -260,8 +287,24 @@ function createWindow() {
   });
 
   // Handle navigation failures (e.g. backend down / internet disconnected)
-  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+  let autoFallbackAttempted = false;
+  mainWindow.webContents.on('did-fail-load', async (event, errorCode, errorDescription, validatedURL) => {
     console.warn(`[Vilo Electron] Navigation failed: ${errorCode} (${errorDescription}) for ${validatedURL}`);
+
+    // If cloud URL failed with ERR_NAME_NOT_RESOLVED / connection failure, auto-try localhost:5000 before showing error screen
+    if (!autoFallbackAttempted && validatedURL && !validatedURL.includes('localhost:5000') && !validatedURL.includes('127.0.0.1:5000')) {
+      autoFallbackAttempted = true;
+      try {
+        console.log('[Vilo Electron] Auto-attempting local server fallback on http://localhost:5000/app...');
+        await mainWindow.loadURL('http://localhost:5000/app');
+        VILO_ACTIVE_URL = 'http://localhost:5000';
+        saveAppServerUrl('http://localhost:5000');
+        return;
+      } catch (e) {
+        console.warn('[Vilo Electron] Local auto-attempt failed:', e.message);
+      }
+    }
+
     renderConnectionFallback(validatedURL || VILO_ACTIVE_URL, errorDescription);
   });
 
@@ -284,29 +327,33 @@ function createWindow() {
 async function loadViloApp() {
   if (!mainWindow) return;
 
-  const targetUrl = VILO_ACTIVE_URL;
+  let base = VILO_ACTIVE_URL || 'http://localhost:5000';
+  try {
+    base = new URL(base).origin;
+  } catch {}
+
+  // Desktop application connects directly to Vilo App workspace (/app)
+  const targetUrl = `${base.replace(/\/+$/, '')}/app`;
 
   try {
     await mainWindow.loadURL(targetUrl);
   } catch (err) {
     console.warn(`[Vilo Electron] Could not connect directly to ${targetUrl}: ${err.message}`);
 
-    // Check if packaged bundled frontend exists
-    const candidateDistPaths = [
-      path.join(__dirname, 'frontend-dist/index.html'),
-      path.join(__dirname, '../frontend/dist/index.html'),
-      path.join(app.getAppPath(), 'frontend-dist/index.html'),
-      path.join(app.getAppPath(), 'frontend/dist/index.html'),
-      path.join(process.resourcesPath || '', 'app/frontend-dist/index.html'),
-    ];
-
-    const localIndex = candidateDistPaths.find((p) => fs.existsSync(p));
-
-    if (localIndex) {
-      mainWindow.loadFile(localIndex);
-    } else {
-      renderConnectionFallback(targetUrl, err.message);
+    // If cloud tunnel failed, try connecting to local development server if running on port 5000
+    if (!targetUrl.includes('localhost:5000') && !targetUrl.includes('127.0.0.1:5000')) {
+      try {
+        console.log('[Vilo Electron] Attempting auto-fallback to local server (http://localhost:5000/app)...');
+        await mainWindow.loadURL('http://localhost:5000/app');
+        VILO_ACTIVE_URL = 'http://localhost:5000';
+        saveAppServerUrl('http://localhost:5000');
+        return;
+      } catch (localErr) {
+        console.warn('[Vilo Electron] Local server fallback failed:', localErr.message);
+      }
     }
+
+    renderConnectionFallback(targetUrl, err.message);
   }
 }
 
@@ -315,6 +362,24 @@ async function loadViloApp() {
  */
 function renderConnectionFallback(targetUrl, errorDetail = '') {
   if (!mainWindow) return;
+
+  let cleanEndpoint = 'http://localhost:5000';
+  try {
+    if (targetUrl) {
+      cleanEndpoint = new URL(targetUrl).origin;
+    }
+  } catch {
+    cleanEndpoint = (targetUrl || '').replace(/\/(login|app|register).*$/i, '').replace(/\/+$/, '') || 'http://localhost:5000';
+  }
+
+  // Read active tunnel if available
+  let activeCloud = '';
+  try {
+    const tunnelFile = path.join(__dirname, '..', 'scratch', 'active_tunnel_url.txt');
+    if (fs.existsSync(tunnelFile)) {
+      activeCloud = fs.readFileSync(tunnelFile, 'utf8').trim();
+    }
+  } catch (_) {}
 
   const html = `<!DOCTYPE html>
 <html>
@@ -340,14 +405,14 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
     .card {
       background: #111827;
       border: 1px solid #1f2937;
-      padding: 40px;
+      padding: 36px;
       border-radius: 24px;
-      max-width: 520px;
+      max-width: 540px;
       width: 100%;
       box-shadow: 0 25px 50px -12px rgba(0,0,0,0.6);
     }
     h2 { margin: 0 0 10px; font-size: 22px; font-weight: 800; }
-    p { color: #94a3b8; font-size: 13px; line-height: 1.6; margin: 0 0 20px; }
+    p { color: #94a3b8; font-size: 13px; line-height: 1.6; margin: 0 0 16px; }
     .badge {
       display: inline-block;
       padding: 4px 12px;
@@ -356,10 +421,36 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
       color: #818cf8;
       font-size: 11px;
       font-weight: 700;
+      margin-bottom: 14px;
+    }
+    .status-banner {
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 12px;
+      font-weight: 600;
       margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .status-checking {
+      background: #1e293b;
+      color: #94a3b8;
+      border: 1px solid #334155;
+    }
+    .status-online {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .status-offline {
+      background: rgba(239, 68, 68, 0.12);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.25);
     }
     .input-group {
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       text-align: left;
     }
     label {
@@ -374,7 +465,7 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
     input {
       width: 100%;
       box-sizing: border-box;
-      padding: 10px 14px;
+      padding: 11px 14px;
       border-radius: 10px;
       background: #1e293b;
       border: 1px solid #334155;
@@ -385,33 +476,66 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
     input:focus {
       border-color: #6366f1;
     }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+      justify-content: center;
+    }
+    .preset-btn {
+      padding: 7px 14px;
+      font-size: 11px;
+      font-weight: 600;
+      background: #1e293b;
+      color: #94a3b8;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .preset-btn:hover {
+      background: #334155;
+      color: white;
+    }
+    .preset-btn.highlight {
+      background: rgba(99, 102, 241, 0.2);
+      border-color: #6366f1;
+      color: #a5b4fc;
+    }
     .btn-row {
       display: flex;
       gap: 10px;
       justify-content: center;
     }
-    button {
+    button.primary {
       background: #4f46e5;
       color: white;
       border: none;
-      padding: 11px 22px;
+      padding: 11px 24px;
       border-radius: 12px;
       font-size: 13px;
       font-weight: 700;
       cursor: pointer;
       transition: background 0.2s;
     }
-    button:hover { background: #4338ca; }
+    button.primary:hover { background: #4338ca; }
     button.secondary {
       background: #1e293b;
       color: #cbd5e1;
+      border: 1px solid #334155;
+      padding: 11px 20px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
     }
     button.secondary:hover { background: #334155; }
     .error-tag {
       font-size: 11px;
       color: #f87171;
       font-family: monospace;
-      margin-top: 10px;
+      margin-top: 12px;
     }
   </style>
 </head>
@@ -419,15 +543,25 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
   <div class="card">
     <div class="badge">Vilo Desktop Client v1.2.0</div>
     <h2>Vilo Server Connection</h2>
-    <p>Unable to connect to the platform server. Ensure your internet connection is active and the backend server is reachable.</p>
+    <p>Connect your desktop app to the local server or live cloud endpoint.</p>
     
+    <div id="statusBanner" class="status-banner status-checking">
+      🔍 Checking local server status (http://localhost:5000)...
+    </div>
+
     <div class="input-group">
       <label>Platform Server Endpoint</label>
-      <input type="text" id="serverUrlInput" value="${targetUrl}" placeholder="e.g. https://vilo-meeting.example.com or http://localhost:5000" />
+      <input type="text" id="serverUrlInput" value="${cleanEndpoint}" placeholder="e.g. http://localhost:5000 or https://..." />
+    </div>
+
+    <div class="presets">
+      <button type="button" class="preset-btn highlight" onclick="setPreset('http://localhost:5000')">💻 Localhost (5000)</button>
+      ${activeCloud ? `<button type="button" class="preset-btn" onclick="setPreset('${activeCloud}')">🌐 Active Live Cloud</button>` : ''}
+      <button type="button" class="preset-btn" onclick="checkLocalServer()">🔄 Recheck Status</button>
     </div>
 
     <div class="btn-row">
-      <button onclick="handleSaveAndConnect()">Connect Now</button>
+      <button class="primary" onclick="handleSaveAndConnect()">Connect Now</button>
       <button class="secondary" onclick="location.reload()">Retry</button>
     </div>
 
@@ -435,14 +569,58 @@ function renderConnectionFallback(targetUrl, errorDetail = '') {
   </div>
 
   <script>
-    function handleSaveAndConnect() {
-      const val = document.getElementById('serverUrlInput').value.trim();
-      if (!val) return;
-      if (window.viloDesktop && window.viloDesktop.setServerUrl) {
-        window.viloDesktop.setServerUrl(val);
-      }
-      location.href = val;
+    function setPreset(url) {
+      document.getElementById('serverUrlInput').value = url;
+      handleSaveAndConnect();
     }
+
+    function sanitizeUrl(val) {
+      let clean = (val || '').trim();
+      try {
+        clean = new URL(clean).origin;
+      } catch {
+        clean = clean.replace(/\\/(login|app|register).*$/i, '').replace(/\\/+$/, '');
+      }
+      return clean;
+    }
+
+    function checkLocalServer() {
+      const banner = document.getElementById('statusBanner');
+      banner.className = 'status-banner status-checking';
+      banner.innerHTML = '🔍 Probing http://localhost:5000/api/health...';
+
+      fetch('http://localhost:5000/api/health')
+        .then((res) => {
+          if (res.ok) {
+            banner.className = 'status-banner status-online';
+            banner.innerHTML = '🟢 Local server is running! Connecting automatically in 1s...';
+            setTimeout(() => {
+              setPreset('http://localhost:5000');
+            }, 1000);
+          } else {
+            banner.className = 'status-banner status-offline';
+            banner.innerHTML = '⚠️ Server responded with error ' + res.status;
+          }
+        })
+        .catch(() => {
+          banner.className = 'status-banner status-offline';
+          banner.innerHTML = '⚠️ Local server not detected. Start with <code>node run-live.js</code> or enter cloud URL.';
+        });
+    }
+
+    function handleSaveAndConnect() {
+      let raw = document.getElementById('serverUrlInput').value;
+      let clean = sanitizeUrl(raw);
+      if (!clean) return;
+
+      if (window.viloDesktop && window.viloDesktop.setServerUrl) {
+        window.viloDesktop.setServerUrl(clean);
+      }
+      location.href = clean + '/app';
+    }
+
+    // Auto-check on load
+    window.addEventListener('DOMContentLoaded', checkLocalServer);
   </script>
 </body>
 </html>`;

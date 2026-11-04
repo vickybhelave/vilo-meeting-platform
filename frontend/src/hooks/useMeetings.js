@@ -23,10 +23,20 @@ export const useMeetings = () => {
     setLoading(true);
     setError(null);
     try {
-      const [meetingsData, invitesData] = await Promise.all([
+      const results = await Promise.allSettled([
         meetingService.getMeetings(),
         meetingService.getInvitations(),
       ]);
+
+      const meetingsData = results[0].status === 'fulfilled' ? results[0].value : null;
+      const invitesData = results[1].status === 'fulfilled' ? results[1].value : null;
+
+      if (results[0].status === 'rejected') {
+        console.warn('Meetings fetch notice:', results[0].reason?.message || results[0].reason);
+      }
+      if (results[1].status === 'rejected') {
+        console.warn('Invitations fetch notice:', results[1].reason?.message || results[1].reason);
+      }
 
       setMeetings(
         meetingsData || { today: [], upcoming: [], recent: [], missed: [], all: [] }

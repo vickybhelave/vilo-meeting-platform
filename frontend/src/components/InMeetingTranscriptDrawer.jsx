@@ -681,16 +681,31 @@ export const InMeetingTranscriptDrawer = ({
             </div>
           </div>
 
+          {audioDiagnostics.queuedChunks > 0 && (
+            <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-indigo-800 dark:text-indigo-300 font-bold">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                <span>Processing in Background WAL Spool ({audioDiagnostics.queuedChunks})</span>
+              </div>
+              <p className="text-[11px] text-indigo-800/80 dark:text-indigo-300/80">
+                Spoken audio is durably preserved on disk and queued to protect against API rate limits. Transcripts will appear automatically.
+              </p>
+            </div>
+          )}
+
           {audioDiagnostics.failedChunks.length > 0 && (
             <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2">
               <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300 font-bold">
                 <AlertCircle className="w-4 h-4" />
-                <span>Failed or Retried Chunks ({audioDiagnostics.failedChunks.length})</span>
+                <span>Throttled or Retried Chunks ({audioDiagnostics.failedChunks.length})</span>
               </div>
+              <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                Audio was temporarily throttled by Gemini free-tier rate limits (5 RPM). Voice Activity Detection is active to conserve quota.
+              </p>
               <div className="space-y-1 max-h-36 overflow-y-auto">
                 {audioDiagnostics.failedChunks.map((fc, i) => (
                   <p key={i} className="text-[11px] text-amber-700 dark:text-amber-400 font-mono">
-                    Chunk {fc.chunkId}: {fc.error}
+                    Chunk {fc.chunkId}: {fc.error || 'Gemini 5 RPM free quota cooling down'}
                   </p>
                 ))}
               </div>

@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { logger } from '../utils/logger.js';
 import Meeting, { inMemoryMeetings } from '../models/Meeting.js';
 import User, { inMemoryUsers } from '../models/User.js';
@@ -25,8 +27,9 @@ import {
   deletePoll,
   checkAndExpirePolls,
 } from '../services/pollService.js';
-import { generateMeetingAiSummaryService } from '../services/aiSummaryService.js';
+import { generateMeetingAiSummaryService, finalizeAndSummarizeMeeting } from '../services/aiSummaryService.js';
 import { transcribeAudioChunk } from '../services/sttService.js';
+import { spoolAudioChunk, processPendingSpoolForMeeting } from '../services/audioSpoolService.js';
 import { transliterateHindiToHinglish } from '../utils/hinglishTransliteration.js';
 
 // Heartbeat configuration
@@ -1971,6 +1974,53 @@ export const initializeSockets = (io) => {
       const name = data.speaker || caller?.name || caller?.user?.name || 'Participant';
       const uid = data.speakerId || caller?.userId || caller?.user?.firebaseUid || socket.id;
 
+      const chunkId = data.chunkId || `chk_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const sequenceIndex = Number(data.sequenceIndex) || 0;
+
+      // 1. ATOMIC DISK WRITE-AHEAD LOG (WAL):
+      // Persist chunk to disk before acknowledging or processing
+      try {
+        await spoolAudioChunk({
+          meetingId: mid,
+          chunkId,
+          sequenceIndex,
+          speaker: name,
+          speakerId: uid,
+          mimeType: data.mimeType || 'audio/webm',
+          languageHint: data.languageHint || 'multilingual',
+          timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
+          audioBase64: data.audioBase64,
+        });
+      } catch (spoolErr) {
+        logger.error(`[Socket STT Spool] Failed to durably store chunk ${chunkId} to disk: ${spoolErr.message}`);
+        if (typeof ackCallback === 'function') {
+          ackCallback({
+            success: false,
+            error: `Durable storage failure: ${spoolErr.message}`,
+            retryable: true,
+            chunkId,
+          });
+        }
+        return;
+      }
+
+      // Check DB connectivity: if MongoDB is disconnected, chunk is safe on disk WAL!
+      const { connected } = getDbStatus();
+      if (!connected) {
+        logger.warn(`[Socket STT Spool] MongoDB disconnected. Chunk ${chunkId} preserved safely on disk WAL.`);
+        if (typeof ackCallback === 'function') {
+          ackCallback({
+            success: true,
+            durablyStored: true,
+            chunkId,
+            sequenceIndex,
+            pendingDb: true,
+          });
+        }
+        return;
+      }
+
+      // If MongoDB is connected, drain and process pending spool
       try {
         const audioBuffer = Buffer.from(data.audioBase64, 'base64');
         const segment = await transcribeAudioChunk({
@@ -1979,8 +2029,8 @@ export const initializeSockets = (io) => {
           mimeType: data.mimeType || 'audio/webm',
           speakerName: name,
           speakerId: uid,
-          chunkId: data.chunkId,
-          sequenceIndex: data.sequenceIndex || 0,
+          chunkId,
+          sequenceIndex,
           timestamp: data.timestamp ? new Date(data.timestamp) : new Date(),
           languageHint: data.languageHint || 'multilingual',
         });
@@ -2000,16 +2050,13 @@ export const initializeSockets = (io) => {
           };
 
           // 1. Save to MongoDB
-          const { connected } = getDbStatus();
-          if (connected) {
-            await Meeting.findOneAndUpdate(
-              {
-                $or: [{ meetingId: mid }, { meetingCode: mid }],
-                'transcripts.id': { $ne: finalSegment.id },
-              },
-              { $push: { transcripts: finalSegment } }
-            );
-          }
+          await Meeting.findOneAndUpdate(
+            {
+              $or: [{ meetingId: mid }, { meetingCode: mid }],
+              'transcripts.id': { $ne: finalSegment.id },
+            },
+            { $push: { transcripts: finalSegment } }
+          );
 
           // 2. Save to In-Memory
           const memMeeting = inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid);
@@ -2020,22 +2067,61 @@ export const initializeSockets = (io) => {
             }
           }
 
-          // 3. Broadcast verbatim transcript to all room participants
+          // 3. Clean up confirmed local WAL file
+          try {
+            const root = path.resolve(process.cwd(), 'data/spool');
+            const seqPadded = String(Math.max(0, sequenceIndex)).padStart(6, '0');
+            const walPath = path.join(root, mid, `${seqPadded}_${chunkId}.wal`);
+            if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
+          } catch (_) {}
+
+          // 4. Broadcast verbatim transcript to all room participants
           emitToRoom(mid, 'transcript:new', finalSegment, true);
 
           if (typeof ackCallback === 'function') {
-            ackCallback({ success: true, segment: finalSegment });
+            ackCallback({ success: true, durablyStored: true, segment: finalSegment });
           }
         } else {
-          // Silence or non-speech
+          // If chunk is queued for retry due to rate limit, KEEP disk WAL file intact!
+          const isQueued = Boolean(segment?.queued || segment?.rateLimited);
+
+          if (!isQueued) {
+            // Only delete WAL file for genuine silence without human speech
+            try {
+              const root = path.resolve(process.cwd(), 'data/spool');
+              const seqPadded = String(Math.max(0, sequenceIndex)).padStart(6, '0');
+              const walPath = path.join(root, mid, `${seqPadded}_${chunkId}.wal`);
+              if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
+            } catch (_) {}
+          }
+
           if (typeof ackCallback === 'function') {
-            ackCallback({ success: true, isSilence: true, chunkId: data.chunkId });
+            ackCallback({
+              success: true,
+              durablyStored: true,
+              isSilence: !isQueued,
+              queued: isQueued,
+              rateLimited: Boolean(segment?.rateLimited),
+              chunkId,
+            });
           }
         }
       } catch (err) {
-        logger.error(`[Socket STT Chunk] Error processing chunk ${data.chunkId}: ${err.message}`);
+        logger.error(`[Socket STT Chunk] Error processing chunk ${chunkId}: ${err.message}`);
+        const isQuota =
+          err?.status === 429 ||
+          err?.message?.includes('429') ||
+          err?.message?.includes('quota') ||
+          err?.message?.includes('RESOURCE_EXHAUSTED');
+
         if (typeof ackCallback === 'function') {
-          ackCallback({ success: false, error: err.message, retryable: true, chunkId: data.chunkId });
+          if (isQuota) {
+            // Chunk is safely on disk WAL; do not spam client retry
+            ackCallback({ success: true, durablyStored: true, isSilence: true, rateLimited: true, chunkId });
+          } else {
+            // Chunk is on disk WAL, can retry
+            ackCallback({ success: true, durablyStored: true, error: err.message, retryable: true, chunkId });
+          }
         }
       }
     });
@@ -2281,29 +2367,21 @@ export const initializeSockets = (io) => {
           );
         }
 
-        // Auto-generate AI Summary in background if transcripts exist
-        (async () => {
-          try {
-            const doc = connected
-              ? await Meeting.findOne({ $or: [{ meetingId: mid }, { meetingCode: mid }, { meetingId: canonicalId }] })
-              : inMemoryMeetings.find((m) => m.meetingId === mid || m.meetingCode === mid || m.meetingId === canonicalId);
-            if (doc && Array.isArray(doc.transcripts) && doc.transcripts.length > 0 && !doc.aiSummary?.isGenerated) {
-              const summary = await generateMeetingAiSummaryService({
-                title: doc.title || 'Meeting',
-                transcripts: doc.transcripts,
-                participants: doc.participants || [],
-                durationMinutes: doc.durationMinutes || 30,
-              });
-              if (connected && doc._id) {
-                await Meeting.findByIdAndUpdate(doc._id, { $set: { aiSummary: summary } });
-              } else if (doc) {
-                doc.aiSummary = summary;
-              }
-            }
-          } catch (aiErr) {
-            logger.warn(`[Socket] Auto AI Summary generation notice on end-meeting-for-all: ${aiErr.message}`);
+        // Auto-generate Full-Duration AI Summary in background (waits for chunks, recovers failed chunks, Map-Reduce)
+        finalizeAndSummarizeMeeting(canonicalId || mid, {
+          maxWaitMs: 10000,
+          onProgress: (prog) => {
+            emitToRoom(mid, 'meeting:summary-progress', prog, true);
+            if (canonicalId && canonicalId !== mid) emitToRoom(canonicalId, 'meeting:summary-progress', prog, true);
+          },
+        }).then((summary) => {
+          if (summary) {
+            emitToRoom(mid, 'meeting:summary-ready', { summary }, true);
+            if (canonicalId && canonicalId !== mid) emitToRoom(canonicalId, 'meeting:summary-ready', { summary }, true);
           }
-        })();
+        }).catch((aiErr) => {
+          logger.warn(`[Socket] Auto Full-Duration AI Summary notice on end-meeting-for-all: ${aiErr.message}`);
+        });
 
         // Broadcast meeting ended event to everyone in the room across all key variants
         io.in(`meeting_${mid}`).emit('meeting-ended-by-host');

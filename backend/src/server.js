@@ -26,6 +26,26 @@ const startServer = async () => {
   // Connect to MongoDB
   await connectDB();
 
+  // Recover and drain any persistent Write-Ahead Log (WAL) audio spools
+  try {
+    const { recoverSpoolOnStartup } = await import('./services/audioSpoolService.js');
+    recoverSpoolOnStartup().catch((err) => {
+      logger.warn(`[Spool Recovery] Startup recovery note: ${err.message}`);
+    });
+  } catch (spoolErr) {
+    logger.warn(`[Spool Recovery] Startup module load note: ${spoolErr.message}`);
+  }
+
+  // Resume any unfinished meeting summaries interrupted by server restarts
+  try {
+    const { resumeUnfinishedMeetingSummaries } = await import('./services/aiSummaryService.js');
+    resumeUnfinishedMeetingSummaries().catch((err) => {
+      logger.warn(`[Summary Resume] Startup check note: ${err.message}`);
+    });
+  } catch (resErr) {
+    logger.warn(`[Summary Resume] Startup module load note: ${resErr.message}`);
+  }
+
   // Ensure default app releases exist
   try {
     const { ensureDefaultAppReleasesSeeded } = await import('./controllers/downloadController.js');
@@ -56,6 +76,14 @@ const startServer = async () => {
   });
 
   initializeSockets(io);
+
+  // Start background audio retry drainer for rate-limit resilient transcription
+  try {
+    const { startBackgroundRetryWorker } = await import('./services/sttService.js');
+    startBackgroundRetryWorker(io);
+  } catch (workerErr) {
+    logger.warn(`[STT Worker] Notice starting retry worker: ${workerErr.message}`);
+  }
 
   setInterval(() => {
     checkStartingSoonMeetings().catch((err) => {

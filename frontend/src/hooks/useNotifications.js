@@ -3,6 +3,7 @@ import { notificationService } from '../services/notificationService.js';
 import { getSocket, connectSocket } from '../services/socket.js';
 import { useAuth } from './useAuth.js';
 import soundService from '../services/soundService.js';
+import { STORAGE_KEYS } from '../utils/constants.js';
 
 // Module-level deduplication set shared across all useNotifications hook instances
 const globalProcessedNotifIds = new Set();
@@ -56,7 +57,7 @@ export const useNotifications = () => {
     if (!user || (!user.firebaseUid && !user._id && !user.id)) return;
     const token =
       typeof localStorage !== 'undefined'
-        ? localStorage.getItem('meetflow_auth_token') || localStorage.getItem('token')
+        ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) || localStorage.getItem('token')
         : null;
     if (!token) return;
 
