@@ -10,6 +10,8 @@ process.on('uncaughtException', (error) => {
 });
 
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import { createServer as createViteServer } from 'vite';
@@ -121,10 +123,36 @@ async function startServer() {
   }, 5000);
 
   if (process.env.NODE_ENV === 'production') {
-    app.use(express.static('dist'));
-    app.get('*', (req, res) => {
-      res.sendFile('dist/index.html', { root: '.' });
-    });
+    const distPath = path.resolve('dist');
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      console.warn('[Server] WARNING: dist/index.html was not found. Please ensure "vite build" runs during deployment.');
+      app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api')) return next();
+        res.status(503).send(`
+          <!DOCTYPE html>
+          <html>
+            <head><title>Vilo - Build Incomplete</title></head>
+            <body style="background:#090d16;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+              <div style="background:#111827;border:1px solid #1f2937;padding:36px;border-radius:24px;max-width:520px;text-align:center;box-shadow:0 25px 50px -12px rgba(0,0,0,0.5);">
+                <h2 style="margin:0 0 12px;font-size:20px;color:#38bdf8;">Frontend Build In Progress or Missing</h2>
+                <p style="color:#94a3b8;font-size:14px;line-height:1.6;margin:0 0 20px;">
+                  The backend server is online, but the static frontend files (dist/index.html) were not built.
+                </p>
+                <div style="background:#090d16;padding:12px;border-radius:12px;border:1px solid #334155;font-family:monospace;font-size:13px;color:#a5f3fc;margin-bottom:16px;">
+                  Build Command: npm install &amp;&amp; npm run build
+                </div>
+              </div>
+            </body>
+          </html>
+        `);
+      });
+    }
   } else {
     // Mount Vite dev server in middleware mode
     const vite = await createViteServer({

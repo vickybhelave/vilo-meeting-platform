@@ -8,6 +8,7 @@
     "live": "node run-live.js",
     "tunnel": "node C:\\Users\\vicky\\AppData\\Local\\npm-cache\\_npx\\ffda48baa5669fdf\\node_modules\\untun\\dist\\cli.mjs tunnel http://localhost:5000",
     "build": "vite build",
+    "postinstall": "vite build",
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist",
