@@ -5,9 +5,9 @@ let socketInstance = null;
 
 export const getSocket = () => {
   if (!socketInstance) {
-    const socketUrl = (typeof window !== 'undefined' && window.location.origin) 
-      ? window.location.origin 
-      : (import.meta.env.VITE_SOCKET_URL || 'http://localhost:3001');
+    const socketUrl = (import.meta.env.VITE_SOCKET_URL && import.meta.env.VITE_SOCKET_URL.trim())
+      ? import.meta.env.VITE_SOCKET_URL.trim()
+      : ((typeof window !== 'undefined' && window.location.origin) ? window.location.origin : 'http://localhost:5000');
 
     const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) : null;
 
