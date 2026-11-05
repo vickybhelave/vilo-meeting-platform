@@ -1533,18 +1533,30 @@ export const validateMeetingJoinEligibility = async (meetingIdOrCode, user, pass
     };
   }
 
-  if (meeting.status === 'completed') {
-    return {
-      allowed: false,
-      status: 'completed',
-      meetingTitle: meeting.title,
-      message: `The meeting "${meeting.title}" has ended.`,
-    };
-  }
-
   const isHost =
     meeting.hostId === user?.firebaseUid ||
     meeting.hostEmail?.toLowerCase() === user?.email?.toLowerCase();
+
+  if (meeting.status === 'completed') {
+    // If the host is returning to an instant or scheduled meeting within 8 hours, allow them to reopen it seamlessly
+    const createdTime = new Date(meeting.createdAt || meeting.startTime || Date.now()).getTime();
+    const isRecentMeeting = Date.now() - createdTime < 8 * 60 * 60 * 1000;
+
+    if (isHost && isRecentMeeting) {
+      const { connected } = getDbStatus();
+      if (connected) {
+        await Meeting.updateOne({ _id: meeting._id }, { $set: { status: 'ongoing', endTime: null } });
+      }
+      meeting.status = 'ongoing';
+    } else {
+      return {
+        allowed: false,
+        status: 'completed',
+        meetingTitle: meeting.title,
+        message: `The meeting "${meeting.title}" has ended.`,
+      };
+    }
+  }
 
   // If passcode required and user is not host
   if (meeting.passcode && !isHost) {

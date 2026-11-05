@@ -3,18 +3,38 @@ import { STORAGE_KEYS } from '../utils/constants.js';
 
 let socketInstance = null;
 
+export const getSocketUrl = () => {
+  // 1. Explicit socket URL
+  if (import.meta.env.VITE_SOCKET_URL && import.meta.env.VITE_SOCKET_URL.trim()) {
+    return import.meta.env.VITE_SOCKET_URL.trim().replace(/\/+$/, '');
+  }
+  // 2. Infer from VITE_API_URL if configured
+  if (import.meta.env.VITE_API_URL && import.meta.env.VITE_API_URL.trim()) {
+    const cleanApi = import.meta.env.VITE_API_URL.trim().replace(/\/+$/, '');
+    if (cleanApi.startsWith('http')) {
+      return cleanApi.replace(/\/api\/?$/, '');
+    }
+  }
+  // 3. Fallback: if running on vercel.app or cloud, default to known production backend URL
+  if (typeof window !== 'undefined') {
+    if (window.location.hostname.includes('vercel.app')) {
+      return 'https://vilo-meeting-platform.onrender.com';
+    }
+    return window.location.origin;
+  }
+  return 'http://localhost:5000';
+};
+
 export const getSocket = () => {
   if (!socketInstance) {
-    const socketUrl = (import.meta.env.VITE_SOCKET_URL && import.meta.env.VITE_SOCKET_URL.trim())
-      ? import.meta.env.VITE_SOCKET_URL.trim()
-      : ((typeof window !== 'undefined' && window.location.origin) ? window.location.origin : 'http://localhost:5000');
+    const socketUrl = getSocketUrl();
 
     const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) : null;
 
     socketInstance = io(socketUrl, {
       autoConnect: false,
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: 15,
       reconnectionDelay: 1000,
       transports: ['websocket', 'polling'],
       auth: {

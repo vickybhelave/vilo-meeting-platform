@@ -45,6 +45,7 @@ export const HEARTBEAT_TIMEOUT_MS = 35000;   // 35 seconds max silence before ma
 //   screenShareAllowed: boolean
 // }
 const activeMeetingRooms = new Map();
+const emptyRoomGraceTimers = new Map(); // canonicalMeetingId => timeoutId for empty room auto-close grace period
 
 /**
  * Helper to fetch meeting configuration from database or memory
@@ -539,6 +540,12 @@ export const initializeSockets = (io) => {
       roomState.canonicalId = canonicalId;
       if (meetingId && meetingId !== canonicalId) {
         activeMeetingRooms.set(meetingId, roomState);
+      }
+
+      if (emptyRoomGraceTimers.has(canonicalId)) {
+        clearTimeout(emptyRoomGraceTimers.get(canonicalId));
+        emptyRoomGraceTimers.delete(canonicalId);
+        logger.info(`Participant joined meeting ${canonicalId}. Cancelled empty room auto-close timer.`);
       }
 
       // Authoritative user identity: userId is strictly the verified Firebase UID
@@ -2792,14 +2799,26 @@ export const initializeSockets = (io) => {
           broadcastMeetingPresence(currentMeetingId);
         }
 
-        // If meeting is empty, auto-close and clean up
+        // If meeting is empty, auto-close and clean up with 60s grace period (prevents accidental close on page refresh)
         if (roomState.participants.size === 0 && roomState.waitingParticipants.size === 0) {
-          logger.info(`All participants left meeting ${currentMeetingId}. Auto-closing meeting session.`);
-          activeMeetingRooms.delete(currentMeetingId);
-          broadcastMeetingPresence(currentMeetingId);
-          autoCloseMeetingIfEmpty(currentMeetingId).catch((err) => {
-            logger.warn('[Presence] Error auto-closing empty room in DB:', err.message);
-          });
+          logger.info(`All participants left meeting ${currentMeetingId}. Scheduling auto-close in 60s grace period.`);
+          if (emptyRoomGraceTimers.has(currentMeetingId)) {
+            clearTimeout(emptyRoomGraceTimers.get(currentMeetingId));
+          }
+          const closeMeetingId = currentMeetingId;
+          const timerId = setTimeout(() => {
+            emptyRoomGraceTimers.delete(closeMeetingId);
+            const currentState = activeMeetingRooms.get(closeMeetingId);
+            if (!currentState || (currentState.participants.size === 0 && currentState.waitingParticipants.size === 0)) {
+              logger.info(`Grace period expired for empty meeting ${closeMeetingId}. Auto-closing meeting session.`);
+              activeMeetingRooms.delete(closeMeetingId);
+              broadcastMeetingPresence(closeMeetingId);
+              autoCloseMeetingIfEmpty(closeMeetingId).catch((err) => {
+                logger.warn('[Presence] Error auto-closing empty room in DB:', err.message);
+              });
+            }
+          }, 60000);
+          emptyRoomGraceTimers.set(currentMeetingId, timerId);
         }
       }
 
