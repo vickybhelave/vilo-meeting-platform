@@ -27,8 +27,40 @@ app.use(
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
+// Middleware: Normalize API calls missing the '/api' prefix (resilience against misconfigured client base URLs)
+app.use((req, res, next) => {
+  const isApiRequest =
+    req.method !== 'GET' ||
+    Boolean(req.headers.authorization) ||
+    Boolean(req.headers['content-type']?.includes('application/json')) ||
+    Boolean(req.headers['accept']?.includes('application/json')) ||
+    Boolean(req.xhr);
+
+  if (isApiRequest && !req.url.startsWith('/api')) {
+    const apiEndpoints = [
+      '/meetings',
+      '/auth',
+      '/users',
+      '/notifications',
+      '/search',
+      '/polls',
+      '/analytics',
+      '/admin',
+      '/translation',
+      '/downloads',
+    ];
+    const match = apiEndpoints.some(
+      (prefix) => req.path === prefix || req.path.startsWith(prefix + '/')
+    );
+    if (match) {
+      req.url = '/api' + req.url;
+    }
+  }
+  next();
+});
+
 // Health Check API
-app.get('/api/health', (req, res) => {
+app.get(['/api/health', '/health'], (req, res) => {
   const dbStatus = getDbStatus();
   res.json({
     status: 'ok',
